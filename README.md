@@ -33,8 +33,8 @@ Also useful for host details in the resource panel: `lspci`, and optionally `xdp
 ### Automatic (recommended)
 
 ```bash
-git clone git@github.com:zuofx/pm2-guimanager.git
-cd pm2-guimanager
+git clone git@github.com:zuofx/lookout.git
+cd lookout
 chmod +x install.sh
 ./install.sh
 ```
@@ -83,8 +83,8 @@ pm2 -v
 #### 3. Clone and build the app
 
 ```bash
-git clone git@github.com:zuofx/pm2-guimanager.git
-cd pm2-guimanager
+git clone git@github.com:zuofx/lookout.git
+cd lookout
 npm install
 npm run build
 ```
@@ -95,7 +95,7 @@ npm run build
 
 ```bash
 #!/bin/bash
-cd /ABS/PATH/TO/pm2-guimanager/
+cd /ABS/PATH/TO/lookout/
 # PM2 startup PATH often has no nvm — put your Node bin first:
 export PATH="$HOME/.nvm/versions/node/v26.12.1/bin:$PATH"
 # Bind localhost for cloudflared; cookies auto-secure when X-Forwarded-Proto=https
@@ -208,7 +208,7 @@ pm2 save
 pm2 startup    # follow the printed systemd command (run once)
 ```
 
-Or add the same `pm2 start .../pm2-guimanager/launch.sh -n LOOKOUT` line to your boot script (e.g. `~/chariot.sh`) if you already use one.
+Or add the same `pm2 start .../lookout/launch.sh -n LOOKOUT` line to your boot script (e.g. `~/chariot.sh`) if you already use one.
 
 After UI changes:
 
