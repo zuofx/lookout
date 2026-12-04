@@ -400,8 +400,22 @@ const distPath = path.join(__dirname, '..', 'dist')
 // Key rate limiting on the real TCP peer, not the client-spoofable
 // X-Forwarded-For header, so rotating that header cannot reset the bucket.
 // `trust proxy` stays on only so req.secure reflects HTTPS behind cloudflared.
+//
+// Behind a cloudflared tunnel every request arrives from the loopback peer, so
+// socket.remoteAddress collapses to 127.0.0.1 for the whole internet and the
+// per-IP limits/trust become a single shared bucket. Cloudflare sets
+// CF-Connecting-IP to the real client; because the origin only accepts loopback
+// connections (the tunnel), that header cannot be spoofed by an external client,
+// so it is safe to trust it only when the TCP peer is itself loopback.
+const LOOPBACK_PEERS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+
 function clientKey(req) {
-  return ipKeyGenerator(req.socket?.remoteAddress || req.ip || '')
+  const peer = req.socket?.remoteAddress || req.ip || ''
+  if (LOOPBACK_PEERS.has(peer)) {
+    const cf = String(req.headers['cf-connecting-ip'] || '').trim()
+    if (cf) return ipKeyGenerator(cf)
+  }
+  return ipKeyGenerator(peer)
 }
 
 const authLimiter = rateLimit({
