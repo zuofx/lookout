@@ -280,4 +280,4 @@ launch.sh            Production start helper (localhost bind)
 
 ## License
 
-Private project — all rights reserved unless otherwise noted.
+[MIT](LICENSE)

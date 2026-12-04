@@ -2,6 +2,7 @@
   "name": "lookout",
   "private": true,
   "version": "1.0.0",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "concurrently -n api,web -c teal,cyan \"npm run dev:server\" \"npm run dev:client\"",
