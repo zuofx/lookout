@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { fetchSystemStats } from '../api'
+import { fetchSystemStats, rebootHost } from '../api'
 import type { SystemStats } from '../types'
 
 const HISTORY = 48
@@ -75,28 +75,53 @@ function MeterBar({ value, tone = 'cpu' }: { value: number; tone?: string }) {
   )
 }
 
-const DETAILS_KEY = 'pm2-gui-host-details-open'
+const DETAILS_KEY = 'lookout-host-details-open'
+const LEGACY_DETAILS_KEY = 'pm2-gui-host-details-open'
 
 export function ResourceMonitor() {
   const [stats, setStats] = useState<SystemStats | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [detailsOpen, setDetailsOpen] = useState(() => {
     try {
-      return localStorage.getItem(DETAILS_KEY) === '1'
+      const raw = localStorage.getItem(DETAILS_KEY) ?? localStorage.getItem(LEGACY_DETAILS_KEY)
+      return raw === '1'
     } catch {
       return false
     }
   })
+  const [rebooting, setRebooting] = useState(false)
   const cpuHist = useRef<number[]>([])
   const memHist = useRef<number[]>([])
   const netHist = useRef<number[]>([])
   const [, bump] = useState(0)
+
+  const onReboot = async () => {
+    if (rebooting) return
+    const hostname = stats?.hostname || 'this host'
+    if (
+      !confirm(
+        `Reboot ${hostname} now?\n\nAll running services will stop. This cannot be undone from the UI.`,
+      )
+    ) {
+      return
+    }
+    setRebooting(true)
+    setError(null)
+    try {
+      await rebootHost()
+      setError('Reboot requested. The host should go down shortly.')
+    } catch (err) {
+      setRebooting(false)
+      setError(err instanceof Error ? err.message : 'Reboot failed')
+    }
+  }
 
   const toggleDetails = () => {
     setDetailsOpen((open) => {
       const next = !open
       try {
         localStorage.setItem(DETAILS_KEY, next ? '1' : '0')
+        localStorage.removeItem(LEGACY_DETAILS_KEY)
       } catch {
         // ignore
       }
@@ -179,16 +204,28 @@ export function ResourceMonitor() {
           {stats.load.five.toFixed(2)} {stats.load.fifteen.toFixed(2)} · up{' '}
           {formatUptime(stats.uptime)}
         </span>
-        <button
-          type="button"
-          className={`btop-details-toggle${detailsOpen ? ' is-open' : ''}`}
-          aria-expanded={detailsOpen}
-          aria-controls="system-details-panel"
-          onClick={toggleDetails}
-        >
-          {detailsOpen ? 'Hide details ▲' : 'System details ▼'}
-        </button>
+        <div className="btop-top-actions">
+          <button
+            type="button"
+            className={`btop-details-toggle${detailsOpen ? ' is-open' : ''}`}
+            aria-expanded={detailsOpen}
+            aria-controls="system-details-panel"
+            onClick={toggleDetails}
+          >
+            {detailsOpen ? 'Hide details ▲' : 'System details ▼'}
+          </button>
+          <button
+            type="button"
+            className="btop-reboot"
+            onClick={onReboot}
+            disabled={rebooting}
+            title="Reboot the entire system"
+          >
+            {rebooting ? 'Rebooting…' : 'Reboot'}
+          </button>
+        </div>
       </div>
+      {error && stats && <p className="btop-error btop-inline-error">{error}</p>}
 
       <div
         id="system-details-panel"

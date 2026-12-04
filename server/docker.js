@@ -2,6 +2,7 @@ import { execFile } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
+import { assertDockerName, assertDockerRef } from './validate.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const META_PATH = path.join(__dirname, 'docker-metadata.json')
@@ -29,7 +30,12 @@ function readMeta() {
 }
 
 function writeMeta(meta) {
-  fs.writeFileSync(META_PATH, JSON.stringify(meta, null, 2))
+  fs.writeFileSync(META_PATH, JSON.stringify(meta, null, 2), { mode: 0o600 })
+  try {
+    fs.chmodSync(META_PATH, 0o600)
+  } catch {
+    // ignore
+  }
 }
 
 function parseJsonLines(text) {
@@ -162,6 +168,7 @@ export async function listContainers() {
 }
 
 export async function containerAction(id, action) {
+  const ref = assertDockerRef(id)
   const allowed = {
     start: ['start'],
     stop: ['stop'],
@@ -172,11 +179,11 @@ export async function containerAction(id, action) {
   }
   const args = allowed[action]
   if (!args) throw new Error(`Unknown action: ${action}`)
-  await run([...args, id])
+  await run([...args, ref])
   if (action === 'remove') {
     const meta = readMeta()
     for (const key of Object.keys(meta)) {
-      if (key === id || key.startsWith(id) || meta[key]?.name === id) {
+      if (key === ref || key.startsWith(ref) || meta[key]?.name === ref) {
         delete meta[key]
       }
     }
@@ -186,12 +193,12 @@ export async function containerAction(id, action) {
 }
 
 export async function renameContainer(id, name) {
-  const next = String(name || '').trim()
-  if (!next) throw new Error('name is required')
-  await run(['rename', id, next])
+  const ref = assertDockerRef(id)
+  const next = assertDockerName(name)
+  await run(['rename', ref, next])
   const meta = readMeta()
-  const prev = meta[id] || {}
-  meta[id] = {
+  const prev = meta[ref] || meta[id] || {}
+  meta[ref] = {
     ...prev,
     name: next,
     displayName: prev.displayName && prev.displayName !== prev.name ? prev.displayName : next,
@@ -201,11 +208,12 @@ export async function renameContainer(id, name) {
 }
 
 export function updateContainerMeta(id, { description, displayName, name } = {}) {
+  const ref = assertDockerRef(id)
   const meta = readMeta()
-  meta[id] = { ...(meta[id] || {}) }
-  if (description !== undefined) meta[id].description = description
-  if (displayName !== undefined) meta[id].displayName = displayName
-  if (name !== undefined) meta[id].name = name
+  meta[ref] = { ...(meta[ref] || meta[id] || {}) }
+  if (description !== undefined) meta[ref].description = String(description).slice(0, 500)
+  if (displayName !== undefined) meta[ref].displayName = String(displayName).slice(0, 120)
+  if (name !== undefined) meta[ref].name = assertDockerName(name)
   writeMeta(meta)
-  return meta[id]
+  return meta[ref]
 }

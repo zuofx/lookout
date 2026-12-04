@@ -9,10 +9,18 @@ export const AUTH_PATH = path.join(__dirname, 'auth.json')
 export const SESSIONS_PATH = path.join(__dirname, 'sessions.json')
 
 const BCRYPT_ROUNDS = 12
-const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7
+/** Persistent "Remember me" sessions */
+const SESSION_TTL_REMEMBER_MS = 1000 * 60 * 60 * 24 * 30
+/** Browser-session / non-remembered logins (server-side cap) */
+const SESSION_TTL_SHORT_MS = 1000 * 60 * 60 * 12
 const ENC_PREFIX = 'enc:v1:'
-export const COOKIE_NAME = 'pm2gui.sid'
-export { SESSION_TTL_MS }
+export const COOKIE_NAME = 'lookout.sid'
+export const SESSION_TTL_MS = SESSION_TTL_REMEMBER_MS
+export { SESSION_TTL_REMEMBER_MS, SESSION_TTL_SHORT_MS }
+
+export function sessionTtlMs(rememberMe) {
+  return rememberMe ? SESSION_TTL_REMEMBER_MS : SESSION_TTL_SHORT_MS
+}
 
 export function randomToken(bytes = 32) {
   return crypto.randomBytes(bytes).toString('base64url')
@@ -133,11 +141,12 @@ function writeSessionsFile(sessions) {
 /** dataKey buffers live only in process memory */
 const sessionDataKeys = new Map()
 
-export function createSession(username, dataKey) {
+export function createSession(username, dataKey, { rememberMe = false } = {}) {
   const token = randomToken(32)
   const id = hashToken(token)
   const sessions = readSessionsFile()
   const now = Date.now()
+  const ttlMs = sessionTtlMs(rememberMe)
   for (const [key, session] of Object.entries(sessions)) {
     if (!session?.expiresAt || session.expiresAt < now) {
       delete sessions[key]
@@ -146,8 +155,9 @@ export function createSession(username, dataKey) {
   }
   sessions[id] = {
     username,
+    rememberMe: Boolean(rememberMe),
     createdAt: now,
-    expiresAt: now + SESSION_TTL_MS,
+    expiresAt: now + ttlMs,
   }
   writeSessionsFile(sessions)
   sessionDataKeys.set(id, Buffer.from(dataKey))
@@ -200,20 +210,25 @@ export function shouldUseSecureCookies(req) {
   return Boolean(req?.secure)
 }
 
-export function setSessionCookie(res, token, req) {
-  res.cookie(COOKIE_NAME, token, {
+export function setSessionCookie(res, token, req, { rememberMe = false } = {}) {
+  const options = {
     httpOnly: true,
-    sameSite: 'lax',
+    sameSite: 'strict',
     secure: shouldUseSecureCookies(req),
-    maxAge: SESSION_TTL_MS,
     path: '/',
-  })
+  }
+  if (rememberMe) {
+    // Persistent cookie aligned with long server TTL
+    options.maxAge = SESSION_TTL_REMEMBER_MS
+  }
+  // Without maxAge the cookie is a browser session cookie (cleared on close)
+  res.cookie(COOKIE_NAME, token, options)
 }
 
 export function clearSessionCookie(res, req) {
   res.clearCookie(COOKIE_NAME, {
     httpOnly: true,
-    sameSite: 'lax',
+    sameSite: 'strict',
     secure: shouldUseSecureCookies(req),
     path: '/',
   })

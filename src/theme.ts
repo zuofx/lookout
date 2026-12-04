@@ -1,5 +1,6 @@
-export const DEFAULT_ACCENT = '#0d7a6f'
-export const ACCENT_STORAGE_KEY = 'pm2-gui-accent'
+export const DEFAULT_ACCENT = '#ff7800'
+export const ACCENT_STORAGE_KEY = 'lookout-accent'
+const LEGACY_ACCENT_STORAGE_KEY = 'pm2-gui-accent'
 
 export function normalizeHex(input: string): string | null {
   const raw = input.trim().replace(/^#/, '')
@@ -52,7 +53,7 @@ export function applyAccentColor(input: string) {
   const hex = normalizeHex(input) || DEFAULT_ACCENT
   const root = document.documentElement
   const dark = root.dataset.theme === 'dark'
-  const deep = mix(hex, '#0b1c2c', 0.45)
+  const deep = mix(hex, '#141414', 0.45)
   const soft = dark ? rgba(hex, 0.16) : mix(hex, '#ffffff', 0.82)
   const online = dark ? mix(hex, '#ffffff', 0.18) : mix(hex, '#000000', 0.08)
 
@@ -70,9 +71,12 @@ export function applyAccentColor(input: string) {
   root.style.setProperty('--btop-disk', mix(hex, '#ffffff', dark ? 0.2 : 0.05))
 
   localStorage.setItem(ACCENT_STORAGE_KEY, hex)
+  localStorage.removeItem(LEGACY_ACCENT_STORAGE_KEY)
   return hex
 }
 
 export function readStoredAccent() {
-  return normalizeHex(localStorage.getItem(ACCENT_STORAGE_KEY) || '') || DEFAULT_ACCENT
+  const raw =
+    localStorage.getItem(ACCENT_STORAGE_KEY) || localStorage.getItem(LEGACY_ACCENT_STORAGE_KEY) || ''
+  return normalizeHex(raw) || DEFAULT_ACCENT
 }

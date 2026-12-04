@@ -38,7 +38,7 @@ export function SetupPage() {
         <div className="auth-brand">
           <span className="brand-mark" aria-hidden="true" />
           <div>
-            <h1>Welcome to PM2 GUI</h1>
+            <h1>Welcome to LOOKOUT</h1>
             <p>Create an admin account to secure this panel.</p>
           </div>
         </div>

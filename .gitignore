@@ -16,6 +16,7 @@ server/auth.json
 server/sessions.json
 server/docker-metadata.json
 server/systemd-watched.json
+server/trusted-sources.json
 
 # Editor directories and files
 .vscode/*

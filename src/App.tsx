@@ -10,10 +10,11 @@ import { SettingsPage } from './pages/SettingsPage'
 import { SetupPage } from './pages/SetupPage'
 import { applyAccentColor, readStoredAccent } from './theme'
 
-const THEME_KEY = 'pm2-gui-theme'
+const THEME_KEY = 'lookout-theme'
+const LEGACY_THEME_KEY = 'pm2-gui-theme'
 
 function readDarkPreference() {
-  const stored = localStorage.getItem(THEME_KEY)
+  const stored = localStorage.getItem(THEME_KEY) || localStorage.getItem(LEGACY_THEME_KEY)
   if (stored === 'dark') return true
   if (stored === 'light') return false
   return window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -27,6 +28,7 @@ function AppRoutes() {
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
     localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light')
+    localStorage.removeItem(LEGACY_THEME_KEY)
     applyAccentColor(readStoredAccent())
   }, [dark])
 

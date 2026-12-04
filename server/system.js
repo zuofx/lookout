@@ -1,6 +1,6 @@
 import os from 'os'
 import fs from 'fs'
-import { execFileSync } from 'child_process'
+import { execFileSync, spawn } from 'child_process'
 
 let prevCpu = null
 let prevNet = null
@@ -286,4 +286,39 @@ export function getSystemStats() {
     host,
     sampledAt: now,
   }
+}
+
+/** Schedule a host reboot via sudo systemctl (detached so the API can respond). */
+export function rebootSystem() {
+  return new Promise((resolve, reject) => {
+    const child = spawn('sudo', ['-n', 'systemctl', 'reboot'], {
+      detached: true,
+      stdio: 'ignore',
+    })
+    let settled = false
+    const fail = (err) => {
+      if (settled) return
+      settled = true
+      reject(err instanceof Error ? err : new Error(String(err)))
+    }
+    child.on('error', fail)
+    // Immediate exit with non-zero usually means missing NOPASSWD sudo or systemctl failure
+    child.on('exit', (code) => {
+      if (settled) return
+      if (code && code !== 0) {
+        settled = true
+        reject(
+          new Error(
+            'Reboot failed (need passwordless sudo for systemctl reboot, or systemctl unavailable)',
+          ),
+        )
+      }
+    })
+    child.unref()
+    setTimeout(() => {
+      if (settled) return
+      settled = true
+      resolve({ ok: true })
+    }, 150)
+  })
 }

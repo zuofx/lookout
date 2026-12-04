@@ -1,8 +1,7 @@
 import express from 'express'
-import cors from 'cors'
 import helmet from 'helmet'
 import cookieParser from 'cookie-parser'
-import rateLimit from 'express-rate-limit'
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit'
 import pm2 from 'pm2'
 import os from 'os'
 import fs from 'fs'
@@ -30,7 +29,7 @@ import {
   wrapDataKey,
   writeAuth,
 } from './security.js'
-import { getSystemStats } from './system.js'
+import { getSystemStats, rebootSystem } from './system.js'
 import {
   containerAction,
   listContainers,
@@ -45,14 +44,20 @@ import {
   unitAction,
   updateWatchedMeta,
 } from './systemd.js'
+import {
+  assertMetaString,
+  assertPm2Target,
+  safeClientError,
+} from './validate.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const META_PATH = path.join(__dirname, 'metadata.json')
 const SETTINGS_PATH = path.join(__dirname, 'settings.json')
+const TRUSTED_SOURCES_PATH = path.join(__dirname, 'trusted-sources.json')
 const PORT = process.env.PORT || 3847
 const HOST = process.env.HOST || '127.0.0.1'
 
-const DEFAULT_ACCENT = '#0d7a6f'
+const DEFAULT_ACCENT = '#ff7800'
 
 const DEFAULT_SETTINGS = {
   ssh: {
@@ -92,7 +97,26 @@ function readMeta() {
 }
 
 function writeMeta(meta) {
-  fs.writeFileSync(META_PATH, JSON.stringify(meta, null, 2))
+  fs.writeFileSync(META_PATH, JSON.stringify(meta, null, 2), { mode: 0o600 })
+  try {
+    fs.chmodSync(META_PATH, 0o600)
+  } catch {
+    // ignore
+  }
+}
+
+function assertPm2MetaKey(value) {
+  const v = String(value || '').trim()
+  if (!v || v.length > 128) throw new Error('Invalid id')
+  if (!/^[a-zA-Z0-9._-]+$/.test(v)) throw new Error('Invalid id')
+  return v
+}
+
+function assertPm2Name(value) {
+  const v = String(value || '').trim()
+  if (!v || v.length > 128) throw new Error('Invalid name')
+  if (!/^[a-zA-Z0-9._-]+$/.test(v)) throw new Error('Invalid name')
+  return v
 }
 
 function readSettings() {
@@ -239,28 +263,39 @@ function validateCredentials(username, password) {
 
 const app = express()
 app.set('trust proxy', 1)
+app.disable('x-powered-by')
 app.use(
   helmet({
-    contentSecurityPolicy: false,
-  }),
-)
-app.use(
-  cors({
-    origin: true,
-    credentials: true,
+    contentSecurityPolicy: {
+      useDefaults: true,
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+        fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+        imgSrc: ["'self'", 'data:'],
+        connectSrc: ["'self'"],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        formAction: ["'self'"],
+        frameAncestors: ["'none'"],
+        upgradeInsecureRequests: null,
+      },
+    },
+    crossOriginEmbedderPolicy: false,
+    referrerPolicy: { policy: 'no-referrer' },
   }),
 )
 app.use(express.json({ limit: '32kb' }))
 app.use(cookieParser())
-app.use('/api', (_req, res, next) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate')
-  res.setHeader('Pragma', 'no-cache')
-  next()
-})
 
 const distPath = path.join(__dirname, '..', 'dist')
-if (fs.existsSync(distPath)) {
-  app.use(express.static(distPath))
+
+// Key rate limiting on the real TCP peer, not the client-spoofable
+// X-Forwarded-For header, so rotating that header cannot reset the bucket.
+// `trust proxy` stays on only so req.secure reflects HTTPS behind cloudflared.
+function clientKey(req) {
+  return ipKeyGenerator(req.socket?.remoteAddress || req.ip || '')
 }
 
 const authLimiter = rateLimit({
@@ -268,8 +303,126 @@ const authLimiter = rateLimit({
   limit: 20,
   standardHeaders: true,
   legacyHeaders: false,
+  keyGenerator: clientKey,
   message: { error: 'Too many attempts. Try again later.' },
 })
+
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 240,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: clientKey,
+  message: { error: 'Too many requests. Try again later.' },
+})
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: clientKey,
+  handler: (req, res) => {
+    const resetMs = req.rateLimit?.resetTime?.getTime?.() ?? 0
+    const retryAfter = resetMs > Date.now() ? Math.ceil((resetMs - Date.now()) / 1000) : 15 * 60
+    res.setHeader('Retry-After', String(retryAfter))
+    res.status(429).json({ error: 'Too many attempts. Try again later.', retryAfter })
+  },
+})
+
+// Per-account lockout, independent of IP, so brute force cannot be parallelised
+// across addresses. Keyed by submitted username; counters live in process memory.
+const LOGIN_MAX_FAILURES = 5
+const LOGIN_LOCK_BASE_MS = 60 * 1000
+const LOGIN_LOCK_MAX_MS = 15 * 60 * 1000
+const loginFailures = new Map()
+
+function loginLockKey(username) {
+  return String(username || '').trim().toLowerCase()
+}
+
+function loginLockState(username) {
+  const entry = loginFailures.get(loginLockKey(username))
+  if (entry?.lockedUntil && entry.lockedUntil > Date.now()) {
+    return { locked: true, retryAfter: Math.ceil((entry.lockedUntil - Date.now()) / 1000) }
+  }
+  return { locked: false }
+}
+
+function recordLoginFailure(username) {
+  const key = loginLockKey(username)
+  const entry = loginFailures.get(key) || { count: 0, lockedUntil: 0 }
+  entry.count += 1
+  if (entry.count >= LOGIN_MAX_FAILURES) {
+    const over = entry.count - LOGIN_MAX_FAILURES
+    entry.lockedUntil = Date.now() + Math.min(LOGIN_LOCK_BASE_MS * 2 ** over, LOGIN_LOCK_MAX_MS)
+  }
+  loginFailures.set(key, entry)
+}
+
+function clearLoginFailures(username) {
+  loginFailures.delete(loginLockKey(username))
+}
+
+// Longer-lived allowlist of client sources (real socket IPs) that have logged in
+// successfully. Allowlisted sources are exempt from the per-account lockout so an
+// attacker hammering from other IPs cannot DoS-lock the admin; they remain subject
+// to the per-IP loginLimiter. Persisted (mode 0600) so trust survives restarts.
+const TRUSTED_SOURCE_TTL_MS = 1000 * 60 * 60 * 24 * 30
+
+function readTrustedSources() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(TRUSTED_SOURCES_PATH, 'utf8'))
+    return raw && typeof raw === 'object' ? raw : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeTrustedSources(sources) {
+  fs.writeFileSync(TRUSTED_SOURCES_PATH, JSON.stringify(sources, null, 2), { mode: 0o600 })
+  try {
+    fs.chmodSync(TRUSTED_SOURCES_PATH, 0o600)
+  } catch {
+    // ignore
+  }
+}
+
+function pruneTrustedSources(sources) {
+  const now = Date.now()
+  let changed = false
+  for (const [key, expiresAt] of Object.entries(sources)) {
+    if (!expiresAt || expiresAt < now) {
+      delete sources[key]
+      changed = true
+    }
+  }
+  return changed
+}
+
+function isTrustedSource(req) {
+  const key = clientKey(req)
+  if (!key) return false
+  const sources = readTrustedSources()
+  if (pruneTrustedSources(sources)) writeTrustedSources(sources)
+  return Boolean(sources[key])
+}
+
+function addTrustedSource(req) {
+  const key = clientKey(req)
+  if (!key) return
+  const sources = readTrustedSources()
+  pruneTrustedSources(sources)
+  sources[key] = Date.now() + TRUSTED_SOURCE_TTL_MS
+  writeTrustedSources(sources)
+}
+
+const PUBLIC_API = new Set([
+  'GET /api/auth/status',
+  'POST /api/auth/setup',
+  'POST /api/auth/login',
+  'POST /api/auth/logout',
+])
 
 function requireAuth(req, res, next) {
   if (!isSetupComplete()) {
@@ -283,6 +436,39 @@ function requireAuth(req, res, next) {
   req.session = session
   req.sessionToken = token
   next()
+}
+
+function sendError(res, status, err, fallback) {
+  const message = safeClientError(err, fallback)
+  if (status >= 500) {
+    console.error('[api]', fallback || message, err instanceof Error ? err.message : err)
+  }
+  return res.status(status).json({ error: message })
+}
+
+// Deny-by-default for every /api route: only the public auth endpoints skip session auth.
+app.use('/api', apiLimiter, (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private')
+  res.setHeader('Pragma', 'no-cache')
+  res.setHeader('Expires', '0')
+
+  // Under app.use('/api'), req.path is mount-relative; rebuild full API path.
+  const fullPath = `${req.baseUrl || '/api'}${req.path}`
+  const key = `${req.method} ${fullPath}`
+  if (PUBLIC_API.has(key)) return next()
+  return requireAuth(req, res, next)
+})
+
+if (fs.existsSync(distPath)) {
+  app.use(
+    express.static(distPath, {
+      setHeaders(res, filePath) {
+        if (filePath.endsWith('.html')) {
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private')
+        }
+      },
+    }),
+  )
 }
 
 app.get('/api/auth/status', (req, res) => {
@@ -327,22 +513,35 @@ app.post('/api/auth/setup', authLimiter, async (req, res) => {
     createdAt: new Date().toISOString(),
   })
 
-  const token = createSession(user, dataKey)
-  setSessionCookie(res, token, req)
+  const token = createSession(user, dataKey, { rememberMe: true })
+  setSessionCookie(res, token, req, { rememberMe: true })
   res.json({ ok: true, username: user })
 })
 
-app.post('/api/auth/login', authLimiter, async (req, res) => {
+app.post('/api/auth/login', loginLimiter, async (req, res) => {
   if (!isSetupComplete()) {
     return res.status(503).json({ error: 'Setup required', setupRequired: true })
   }
-  const { username, password } = req.body || {}
+  const { username, password, rememberMe } = req.body || {}
   if (typeof username !== 'string' || typeof password !== 'string') {
     return res.status(400).json({ error: 'Invalid credentials' })
   }
+  const persist = Boolean(rememberMe)
+  const user = username.trim()
+  const trusted = isTrustedSource(req)
+
+  // Trusted sources skip the per-account lockout (still bounded by loginLimiter).
+  if (!trusted) {
+    const lock = loginLockState(user)
+    if (lock.locked) {
+      res.setHeader('Retry-After', String(lock.retryAfter))
+      return res
+        .status(429)
+        .json({ error: 'Too many attempts. Try again later.', retryAfter: lock.retryAfter })
+    }
+  }
 
   const auth = readAuth()
-  const user = username.trim()
   const userOk = auth && user === auth.username
   const passOk = auth ? await verifyPassword(password, auth.passwordHash) : false
 
@@ -351,16 +550,20 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
     if (!userOk && auth) {
       await verifyPassword(password, auth.passwordHash)
     }
+    if (!trusted) recordLoginFailure(user)
     return res.status(401).json({ error: 'Invalid username or password' })
   }
 
   try {
     const kek = deriveKeyEncryptionKey(password, auth.keySalt)
     const dataKey = unwrapDataKey(auth.wrappedDataKey, kek)
-    const token = createSession(auth.username, dataKey)
-    setSessionCookie(res, token, req)
-    res.json({ ok: true, username: auth.username })
+    const token = createSession(auth.username, dataKey, { rememberMe: persist })
+    setSessionCookie(res, token, req, { rememberMe: persist })
+    clearLoginFailures(user)
+    addTrustedSource(req)
+    res.json({ ok: true, username: auth.username, rememberMe: persist })
   } catch {
+    if (!trusted) recordLoginFailure(user)
     return res.status(401).json({ error: 'Invalid username or password' })
   }
 })
@@ -446,7 +649,19 @@ app.get('/api/system', requireAuth, (_req, res) => {
   try {
     res.json(getSystemStats())
   } catch (err) {
-    res.status(500).json({ error: err.message })
+    sendError(res, 500, err, 'Failed to read system stats')
+  }
+})
+
+app.post('/api/system/reboot', requireAuth, authLimiter, async (req, res) => {
+  if (req.body?.confirm !== true) {
+    return res.status(400).json({ error: 'Confirmation required' })
+  }
+  try {
+    await rebootSystem()
+    res.json({ ok: true })
+  } catch (err) {
+    sendError(res, 500, err, 'Failed to reboot system')
   }
 })
 
@@ -455,7 +670,7 @@ app.get('/api/docker', requireAuth, async (_req, res) => {
     const containers = await listContainers()
     res.json({ containers })
   } catch (err) {
-    res.status(500).json({ error: err.message })
+    sendError(res, 500, err, 'Failed to list containers')
   }
 })
 
@@ -465,7 +680,8 @@ app.post('/api/docker/:id/:action', requireAuth, async (req, res) => {
     await containerAction(id, action)
     res.json({ ok: true })
   } catch (err) {
-    res.status(500).json({ error: err.message })
+    const status = /Invalid|required|Unknown action/i.test(err.message) ? 400 : 500
+    sendError(res, status, err, 'Container action failed')
   }
 })
 
@@ -476,7 +692,8 @@ app.patch('/api/docker/:id/meta', requireAuth, (req, res) => {
     const meta = updateContainerMeta(id, { description, displayName, name })
     res.json({ ok: true, meta })
   } catch (err) {
-    res.status(500).json({ error: err.message })
+    const status = /Invalid|required|too long/i.test(err.message) ? 400 : 500
+    sendError(res, status, err, 'Failed to update container metadata')
   }
 })
 
@@ -487,7 +704,8 @@ app.post('/api/docker/:id/rename', requireAuth, async (req, res) => {
     const result = await renameContainer(id, name)
     res.json(result)
   } catch (err) {
-    res.status(500).json({ error: err.message })
+    const status = /Invalid|required/i.test(err.message) ? 400 : 500
+    sendError(res, status, err, 'Rename failed')
   }
 })
 
@@ -496,16 +714,17 @@ app.get('/api/systemd', requireAuth, async (_req, res) => {
     const units = await listWatchedUnits()
     res.json({ units })
   } catch (err) {
-    res.status(500).json({ error: err.message })
+    sendError(res, 500, err, 'Failed to list systemd units')
   }
 })
 
 app.get('/api/systemd/available', requireAuth, async (req, res) => {
   try {
-    const units = await listAvailableUnits(req.query.q || '')
+    const q = String(req.query.q || '').slice(0, 120)
+    const units = await listAvailableUnits(q)
     res.json({ units })
   } catch (err) {
-    res.status(500).json({ error: err.message })
+    sendError(res, 500, err, 'Failed to search systemd units')
   }
 })
 
@@ -516,7 +735,7 @@ app.post('/api/systemd', requireAuth, async (req, res) => {
     const unit = units.find((u) => u.id === entry.id) || entry
     res.json({ ok: true, unit })
   } catch (err) {
-    res.status(400).json({ error: err.message })
+    sendError(res, 400, err, 'Failed to add unit')
   }
 })
 
@@ -525,7 +744,8 @@ app.delete('/api/systemd/:id', requireAuth, (req, res) => {
     removeWatchedUnit(req.params.id)
     res.json({ ok: true })
   } catch (err) {
-    res.status(404).json({ error: err.message })
+    const status = /not found/i.test(err.message) ? 404 : 400
+    sendError(res, status, err, 'Failed to remove unit')
   }
 })
 
@@ -535,7 +755,8 @@ app.patch('/api/systemd/:id/meta', requireAuth, (req, res) => {
     const meta = updateWatchedMeta(req.params.id, { displayName, description })
     res.json({ ok: true, meta })
   } catch (err) {
-    res.status(404).json({ error: err.message })
+    const status = /not found/i.test(err.message) ? 404 : 400
+    sendError(res, status, err, 'Failed to update unit metadata')
   }
 })
 
@@ -544,7 +765,8 @@ app.post('/api/systemd/:id/:action', requireAuth, async (req, res) => {
     await unitAction(req.params.id, req.params.action)
     res.json({ ok: true })
   } catch (err) {
-    res.status(500).json({ error: err.message })
+    const status = /Invalid|Unknown|not found/i.test(err.message) ? 400 : 500
+    sendError(res, status, err, 'Systemd action failed')
   }
 })
 
@@ -559,14 +781,13 @@ app.get('/api/processes', requireAuth, async (_req, res) => {
       hostname: os.hostname(),
     })
   } catch (err) {
-    res.status(500).json({ error: err.message })
+    sendError(res, 500, err, 'Failed to list processes')
   } finally {
     pm2.disconnect()
   }
 })
 
 app.post('/api/processes/:id/:action', requireAuth, async (req, res) => {
-  const { id } = req.params
   const action = req.params.action
   const allowed = {
     start: pm2.restart.bind(pm2),
@@ -580,14 +801,21 @@ app.post('/api/processes/:id/:action', requireAuth, async (req, res) => {
     return res.status(400).json({ error: `Unknown action: ${action}` })
   }
 
+  let target
+  try {
+    target = assertPm2Target(req.params.id)
+  } catch (err) {
+    return sendError(res, 400, err, 'Invalid process id')
+  }
+
   try {
     await connectPm2()
-    const target = Number.isNaN(Number(id)) ? id : Number(id)
     await pm2Action(allowed[action], target)
     if (action === 'delete') {
       const meta = readMeta()
+      const idKey = String(target)
       for (const key of Object.keys(meta)) {
-        if (meta[key]?.name === id || key === id) {
+        if (meta[key]?.name === idKey || key === idKey) {
           delete meta[key]
         }
       }
@@ -595,40 +823,49 @@ app.post('/api/processes/:id/:action', requireAuth, async (req, res) => {
     }
     res.json({ ok: true })
   } catch (err) {
-    res.status(500).json({ error: err.message })
+    sendError(res, 500, err, 'Process action failed')
   } finally {
     pm2.disconnect()
   }
 })
 
-app.patch('/api/processes/:uniqueId/meta', requireAuth, async (req, res) => {
-  const { uniqueId } = req.params
-  const { description, displayName, name } = req.body || {}
-  const meta = readMeta()
-  meta[uniqueId] = {
-    ...(meta[uniqueId] || {}),
+app.patch('/api/processes/:uniqueId/meta', requireAuth, (req, res) => {
+  try {
+    const uniqueId = assertPm2MetaKey(req.params.uniqueId)
+    const { description, displayName, name } = req.body || {}
+    const meta = readMeta()
+    meta[uniqueId] = {
+      ...(meta[uniqueId] || {}),
+    }
+    if (description !== undefined) {
+      meta[uniqueId].description = assertMetaString(description, 'description', { max: 500 })
+    }
+    if (displayName !== undefined) {
+      meta[uniqueId].displayName = assertMetaString(displayName, 'displayName', { max: 120 })
+    }
+    if (name !== undefined) meta[uniqueId].name = assertPm2Name(name)
+    writeMeta(meta)
+    res.json({ ok: true, meta: meta[uniqueId] })
+  } catch (err) {
+    sendError(res, 400, err, 'Failed to update process metadata')
   }
-  if (description !== undefined) meta[uniqueId].description = description
-  if (displayName !== undefined) meta[uniqueId].displayName = displayName
-  if (name !== undefined) meta[uniqueId].name = name
-  writeMeta(meta)
-  res.json({ ok: true, meta: meta[uniqueId] })
 })
 
 app.post('/api/processes/:id/rename', requireAuth, async (req, res) => {
-  const { id } = req.params
-  const { name } = req.body || {}
-  if (!name || typeof name !== 'string' || !name.trim()) {
-    return res.status(400).json({ error: 'name is required' })
+  let target
+  let newName
+  try {
+    target = assertPm2Target(req.params.id)
+    newName = assertPm2Name(req.body?.name)
+  } catch (err) {
+    return sendError(res, 400, err, 'Invalid rename request')
   }
-  const newName = name.trim()
 
   try {
     await connectPm2()
     const list = await pm2List()
-    const targetId = Number.isNaN(Number(id)) ? id : Number(id)
     const proc = list.find(
-      (p) => p.pm_id === targetId || p.name === targetId || p.pm2_env?.name === targetId,
+      (p) => p.pm_id === target || p.name === target || p.pm2_env?.name === target,
     )
     if (!proc) {
       return res.status(404).json({ error: 'Process not found' })
@@ -684,72 +921,94 @@ app.post('/api/processes/:id/rename', requireAuth, async (req, res) => {
 
     res.json({ ok: true, name: newName })
   } catch (err) {
-    res.status(500).json({ error: err.message })
+    sendError(res, 500, err, 'Rename failed')
   } finally {
     pm2.disconnect()
   }
 })
 
-app.get('/api/settings', requireAuth, (req, res) => {
+app.get('/api/settings', requireAuth, (_req, res) => {
   res.json(publicSettings(readSettings()))
 })
 
 app.put('/api/settings', requireAuth, (req, res) => {
-  const current = readSettings()
-  const body = req.body || {}
-  const nextSsh = { ...current.ssh }
-  const nextAppearance = { ...current.appearance }
-  const dataKey = req.session.dataKey
+  try {
+    const current = readSettings()
+    const body = req.body || {}
+    const nextSsh = { ...current.ssh }
+    const nextAppearance = { ...current.appearance }
+    const dataKey = req.session.dataKey
 
-  if (body.ssh && typeof body.ssh === 'object') {
-    const s = body.ssh
-    if (s.host !== undefined) nextSsh.host = String(s.host).trim()
-    if (s.port !== undefined) {
-      const port = Number(s.port)
-      nextSsh.port = Number.isFinite(port) && port > 0 ? port : 22
-    }
-    if (s.username !== undefined) nextSsh.username = String(s.username).trim()
-    if (s.authMethod !== undefined) {
-      nextSsh.authMethod = s.authMethod === 'password' ? 'password' : 'privateKey'
-    }
-    if (s.privateKeyPath !== undefined) nextSsh.privateKeyPath = String(s.privateKeyPath).trim()
-
-    if (typeof s.password === 'string') {
-      if (s.password.length > 0) nextSsh.password = encryptSecret(s.password, dataKey)
-      else if (s.clearPassword) nextSsh.password = ''
-    } else if (secretPresent(nextSsh.password) && !String(nextSsh.password).startsWith('enc:v1:')) {
-      nextSsh.password = encryptSecret(decryptSecret(nextSsh.password, dataKey), dataKey)
-    }
-
-    if (typeof s.passphrase === 'string') {
-      if (s.passphrase.length > 0) nextSsh.passphrase = encryptSecret(s.passphrase, dataKey)
-      else if (s.clearPassphrase) nextSsh.passphrase = ''
-    } else if (secretPresent(nextSsh.passphrase) && !String(nextSsh.passphrase).startsWith('enc:v1:')) {
-      nextSsh.passphrase = encryptSecret(decryptSecret(nextSsh.passphrase, dataKey), dataKey)
-    }
-  }
-
-  if (body.appearance && typeof body.appearance === 'object') {
-    if (body.appearance.accentColor !== undefined) {
-      const accent = normalizeAccent(body.appearance.accentColor)
-      if (!accent) {
-        return res.status(400).json({ error: 'accentColor must be a valid hex color (e.g. #0d7a6f)' })
+    if (body.ssh && typeof body.ssh === 'object') {
+      const s = body.ssh
+      if (s.host !== undefined) nextSsh.host = String(s.host).trim().slice(0, 253)
+      if (s.port !== undefined) {
+        const port = Number(s.port)
+        nextSsh.port = Number.isFinite(port) && port > 0 && port <= 65535 ? Math.floor(port) : 22
       }
-      nextAppearance.accentColor = accent
+      if (s.username !== undefined) nextSsh.username = String(s.username).trim().slice(0, 128)
+      if (s.authMethod !== undefined) {
+        nextSsh.authMethod = s.authMethod === 'password' ? 'password' : 'privateKey'
+      }
+      if (s.privateKeyPath !== undefined) {
+        nextSsh.privateKeyPath = String(s.privateKeyPath).trim().slice(0, 512)
+      }
+
+      if (typeof s.password === 'string') {
+        if (s.password.length > 0) {
+          if (s.password.length > 4096) {
+            return res.status(400).json({ error: 'password is too long' })
+          }
+          nextSsh.password = encryptSecret(s.password, dataKey)
+        } else if (s.clearPassword) nextSsh.password = ''
+      } else if (secretPresent(nextSsh.password) && !String(nextSsh.password).startsWith('enc:v1:')) {
+        nextSsh.password = encryptSecret(decryptSecret(nextSsh.password, dataKey), dataKey)
+      }
+
+      if (typeof s.passphrase === 'string') {
+        if (s.passphrase.length > 0) {
+          if (s.passphrase.length > 4096) {
+            return res.status(400).json({ error: 'passphrase is too long' })
+          }
+          nextSsh.passphrase = encryptSecret(s.passphrase, dataKey)
+        } else if (s.clearPassphrase) nextSsh.passphrase = ''
+      } else if (
+        secretPresent(nextSsh.passphrase) &&
+        !String(nextSsh.passphrase).startsWith('enc:v1:')
+      ) {
+        nextSsh.passphrase = encryptSecret(decryptSecret(nextSsh.passphrase, dataKey), dataKey)
+      }
     }
-  }
 
-  // Re-encrypt any leftover plaintext secrets when settings are saved
-  if (secretPresent(nextSsh.password) && !String(nextSsh.password).startsWith('enc:v1:')) {
-    nextSsh.password = encryptSecret(nextSsh.password, dataKey)
-  }
-  if (secretPresent(nextSsh.passphrase) && !String(nextSsh.passphrase).startsWith('enc:v1:')) {
-    nextSsh.passphrase = encryptSecret(nextSsh.passphrase, dataKey)
-  }
+    if (body.appearance && typeof body.appearance === 'object') {
+      if (body.appearance.accentColor !== undefined) {
+        const accent = normalizeAccent(body.appearance.accentColor)
+        if (!accent) {
+          return res.status(400).json({ error: 'accentColor must be a valid hex color (e.g. #ff7800)' })
+        }
+        nextAppearance.accentColor = accent
+      }
+    }
 
-  const next = { ...current, ssh: nextSsh, appearance: nextAppearance }
-  writeSettings(next)
-  res.json(publicSettings(next))
+    // Re-encrypt any leftover plaintext secrets when settings are saved
+    if (secretPresent(nextSsh.password) && !String(nextSsh.password).startsWith('enc:v1:')) {
+      nextSsh.password = encryptSecret(nextSsh.password, dataKey)
+    }
+    if (secretPresent(nextSsh.passphrase) && !String(nextSsh.passphrase).startsWith('enc:v1:')) {
+      nextSsh.passphrase = encryptSecret(nextSsh.passphrase, dataKey)
+    }
+
+    const next = { ...current, ssh: nextSsh, appearance: nextAppearance }
+    writeSettings(next)
+    res.json(publicSettings(next))
+  } catch (err) {
+    sendError(res, 500, err, 'Failed to save settings')
+  }
+})
+
+// Catch-all for unknown API routes after auth gate (still authenticated).
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Not found' })
 })
 
 app.use((req, res, next) => {
@@ -760,5 +1019,5 @@ app.use((req, res, next) => {
 })
 
 app.listen(PORT, HOST, () => {
-  console.log(`PM2 GUI listening on http://${HOST}:${PORT}`)
+  console.log(`LOOKOUT listening on http://${HOST}:${PORT}`)
 })

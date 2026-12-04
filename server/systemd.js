@@ -4,6 +4,7 @@ import os from 'os'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { randomToken } from './security.js'
+import { assertSystemdUnit, assertSystemdWatchId } from './validate.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WATCH_PATH = path.join(__dirname, 'systemd-watched.json')
@@ -69,9 +70,7 @@ function parseShow(text) {
 }
 
 function normalizeUnitName(name) {
-  const n = String(name || '').trim()
-  if (!n) return ''
-  return n.endsWith('.service') ? n : `${n}.service`
+  return assertSystemdUnit(name)
 }
 
 async function listUnitFiles(scope) {
@@ -118,10 +117,11 @@ export async function listAvailableUnits(query = '') {
 }
 
 async function showUnit(unit, scope) {
+  const safeUnit = assertSystemdUnit(unit)
   const stdout = await run(
     [
       'show',
-      unit,
+      safeUnit,
       '-p',
       'Id',
       '-p',
@@ -240,8 +240,8 @@ export function addWatchedUnit({ unit, scope, displayName, description }) {
     id: randomToken(12),
     unit: normalized,
     scope: sc,
-    displayName: displayName || normalized.replace(/\.service$/, ''),
-    description: description || '',
+    displayName: String(displayName || normalized.replace(/\.service$/, '')).slice(0, 120),
+    description: String(description || '').slice(0, 500),
     addedAt: new Date().toISOString(),
   }
   watched.push(entry)
@@ -250,26 +250,29 @@ export function addWatchedUnit({ unit, scope, displayName, description }) {
 }
 
 export function removeWatchedUnit(id) {
+  const watchId = assertSystemdWatchId(id)
   const watched = readWatched()
-  const next = watched.filter((w) => w.id !== id)
+  const next = watched.filter((w) => w.id !== watchId)
   if (next.length === watched.length) throw new Error('Watched unit not found')
   writeWatched(next)
   return { ok: true }
 }
 
 export function updateWatchedMeta(id, { displayName, description } = {}) {
+  const watchId = assertSystemdWatchId(id)
   const watched = readWatched()
-  const item = watched.find((w) => w.id === id)
+  const item = watched.find((w) => w.id === watchId)
   if (!item) throw new Error('Watched unit not found')
-  if (displayName !== undefined) item.displayName = displayName
-  if (description !== undefined) item.description = description
+  if (displayName !== undefined) item.displayName = String(displayName).slice(0, 120)
+  if (description !== undefined) item.description = String(description).slice(0, 500)
   writeWatched(watched)
   return item
 }
 
 export async function unitAction(id, action) {
+  const watchId = assertSystemdWatchId(id)
   const watched = readWatched()
-  const item = watched.find((w) => w.id === id)
+  const item = watched.find((w) => w.id === watchId)
   if (!item) throw new Error('Watched unit not found')
 
   const allowed = {
@@ -281,6 +284,7 @@ export async function unitAction(id, action) {
   const cmd = allowed[action]
   if (!cmd) throw new Error(`Unknown action: ${action}`)
 
-  await run([cmd, item.unit], { user: item.scope === 'user' })
+  const unit = assertSystemdUnit(item.unit)
+  await run([cmd, unit], { user: item.scope === 'user' })
   return { ok: true }
 }

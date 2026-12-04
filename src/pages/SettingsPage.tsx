@@ -115,7 +115,7 @@ export function SettingsPage() {
     setAppearanceMessage(null)
     const normalized = normalizeHex(accentColor)
     if (!normalized) {
-      setAppearanceError('Enter a valid hex color like #0d7a6f')
+      setAppearanceError('Enter a valid hex color like #ff7800')
       return
     }
     setSavingAppearance(true)
@@ -174,7 +174,7 @@ export function SettingsPage() {
       <div className="settings">
         <header className="settings-header">
           <h1>Settings</h1>
-          <p>Global configuration for PM2 GUI.</p>
+          <p>Global configuration for LOOKOUT.</p>
         </header>
 
         {error && (
@@ -241,7 +241,7 @@ export function SettingsPage() {
                     if (normalized) applyAccentColor(normalized)
                     setAppearanceMessage(null)
                   }}
-                  placeholder="#0d7a6f"
+                  placeholder="#ff7800"
                   spellCheck={false}
                   autoComplete="off"
                   required
@@ -414,7 +414,7 @@ export function SettingsPage() {
         <form className="settings-card" onSubmit={onAccountSubmit}>
           <div className="settings-card-head">
             <h2>Admin account</h2>
-            <p>Change the username or password used to sign in to PM2 GUI.</p>
+            <p>Change the username or password used to sign in to LOOKOUT.</p>
           </div>
 
           <div className="settings-grid">

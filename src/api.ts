@@ -67,10 +67,10 @@ export function setup(username: string, password: string, confirmPassword: strin
   })
 }
 
-export function login(username: string, password: string) {
-  return request<{ ok: boolean; username: string }>('/auth/login', {
+export function login(username: string, password: string, rememberMe = false) {
+  return request<{ ok: boolean; username: string; rememberMe: boolean }>('/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, rememberMe: Boolean(rememberMe) }),
   })
 }
 
@@ -96,6 +96,13 @@ export function fetchProcesses() {
 
 export function fetchSystemStats() {
   return request<SystemStats>('/system')
+}
+
+export function rebootHost() {
+  return request<{ ok: boolean }>('/system/reboot', {
+    method: 'POST',
+    body: JSON.stringify({ confirm: true }),
+  })
 }
 
 export function fetchContainers() {

@@ -2,10 +2,32 @@ import { useState, type FormEvent } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useAuth } from '../auth'
 
+const REMEMBER_KEY = 'lookout-remember-me'
+const LEGACY_REMEMBER_KEY = 'pm2-gui-remember-me'
+
+function readRememberPreference() {
+  try {
+    const raw = localStorage.getItem(REMEMBER_KEY) ?? localStorage.getItem(LEGACY_REMEMBER_KEY)
+    return raw === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeRememberPreference(value: boolean) {
+  try {
+    localStorage.setItem(REMEMBER_KEY, value ? '1' : '0')
+    localStorage.removeItem(LEGACY_REMEMBER_KEY)
+  } catch {
+    // ignore
+  }
+}
+
 export function LoginPage() {
   const { loading, setupRequired, authenticated, login } = useAuth()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [rememberMe, setRememberMe] = useState(readRememberPreference)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -21,7 +43,8 @@ export function LoginPage() {
     setError(null)
     setSaving(true)
     try {
-      await login(username, password)
+      writeRememberPreference(rememberMe)
+      await login(username, password, rememberMe)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed')
     } finally {
@@ -37,7 +60,7 @@ export function LoginPage() {
           <span className="brand-mark" aria-hidden="true" />
           <div>
             <h1>Sign in</h1>
-            <p>Enter your PM2 GUI credentials.</p>
+            <p>Enter your LOOKOUT credentials.</p>
           </div>
         </div>
 
@@ -67,6 +90,15 @@ export function LoginPage() {
             autoComplete="current-password"
             required
           />
+        </label>
+
+        <label className="field field-check auth-remember">
+          <input
+            type="checkbox"
+            checked={rememberMe}
+            onChange={(e) => setRememberMe(e.target.checked)}
+          />
+          Remember me
         </label>
 
         <button type="submit" className="btn btn-start auth-submit" disabled={saving || loading}>

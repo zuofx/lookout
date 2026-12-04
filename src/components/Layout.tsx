@@ -21,8 +21,8 @@ export function Layout({ dark, onDarkChange, hostname, username, onLogout }: Pro
         <div className="brand">
           <span className="brand-mark" aria-hidden="true" />
           <div>
-            <p className="brand-name">PM2 GUI</p>
-            <p className="brand-sub">{hostname || 'local'} · process manager</p>
+            <p className="brand-name">LOOKOUT</p>
+            <p className="brand-sub">{hostname || 'local'} · host monitor</p>
           </div>
         </div>
         <nav className="nav" aria-label="Main">

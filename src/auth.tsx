@@ -16,7 +16,7 @@ export interface AuthState {
   username: string | null
   setUsername: (username: string) => void
   refresh: () => Promise<void>
-  login: (username: string, password: string) => Promise<void>
+  login: (username: string, password: string, rememberMe?: boolean) => Promise<void>
   setup: (username: string, password: string, confirmPassword: string) => Promise<void>
   logout: () => Promise<void>
 }
@@ -55,15 +55,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [refresh])
 
-  const login = useCallback(
-    async (user: string, password: string) => {
-      const result = await apiLogin(user, password)
-      setSetupRequired(false)
-      setAuthenticated(true)
-      setUsername(result.username)
-    },
-    [],
-  )
+  const login = useCallback(async (user: string, password: string, rememberMe = false) => {
+    const result = await apiLogin(user, password, rememberMe)
+    setSetupRequired(false)
+    setAuthenticated(true)
+    setUsername(result.username)
+  }, [])
 
   const setup = useCallback(
     async (user: string, password: string, confirmPassword: string) => {
