@@ -1,0 +1,88 @@
+import { useCallback, useEffect, useState } from 'react'
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { fetchSettings } from './api'
+import { AuthProvider, useAuth } from './auth'
+import { Layout } from './components/Layout'
+import { RequireAuth } from './components/RequireAuth'
+import { LoginPage } from './pages/LoginPage'
+import { ManagementPage } from './pages/ManagementPage'
+import { SettingsPage } from './pages/SettingsPage'
+import { SetupPage } from './pages/SetupPage'
+import { applyAccentColor, readStoredAccent } from './theme'
+
+const THEME_KEY = 'pm2-gui-theme'
+
+function readDarkPreference() {
+  const stored = localStorage.getItem(THEME_KEY)
+  if (stored === 'dark') return true
+  if (stored === 'light') return false
+  return window.matchMedia('(prefers-color-scheme: dark)').matches
+}
+
+function AppRoutes() {
+  const { username, logout, authenticated } = useAuth()
+  const [dark, setDark] = useState(readDarkPreference)
+  const [hostname, setHostname] = useState('')
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+    localStorage.setItem(THEME_KEY, dark ? 'dark' : 'light')
+    applyAccentColor(readStoredAccent())
+  }, [dark])
+
+  useEffect(() => {
+    if (!authenticated) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const settings = await fetchSettings()
+        if (!cancelled && settings.appearance?.accentColor) {
+          applyAccentColor(settings.appearance.accentColor)
+        }
+      } catch {
+        // ignore; cached accent already applied
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [authenticated])
+
+  const onHostname = useCallback((value: string) => {
+    setHostname(value)
+  }, [])
+
+  return (
+    <Routes>
+      <Route path="/setup" element={<SetupPage />} />
+      <Route path="/login" element={<LoginPage />} />
+      <Route element={<RequireAuth />}>
+        <Route
+          element={
+            <Layout
+              dark={dark}
+              onDarkChange={setDark}
+              hostname={hostname}
+              username={username}
+              onLogout={logout}
+            />
+          }
+        >
+          <Route path="/" element={<ManagementPage onHostname={onHostname} />} />
+          <Route path="/settings" element={<SettingsPage />} />
+        </Route>
+      </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  )
+}
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <AuthProvider>
+        <AppRoutes />
+      </AuthProvider>
+    </BrowserRouter>
+  )
+}

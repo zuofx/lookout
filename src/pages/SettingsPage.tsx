@@ -1,0 +1,492 @@
+import { useEffect, useState, type FormEvent } from 'react'
+import { useOutletContext } from 'react-router-dom'
+import { fetchSettings, saveSettings, updateAccount } from '../api'
+import { useAuth } from '../auth'
+import type { LayoutOutletContext } from '../components/Layout'
+import { ThemeToggle } from '../components/ThemeToggle'
+import { DEFAULT_ACCENT, applyAccentColor, normalizeHex, readStoredAccent } from '../theme'
+import type { SshAuthMethod, SshSettings } from '../types'
+
+const emptySsh: SshSettings = {
+  host: '',
+  port: 22,
+  username: '',
+  authMethod: 'privateKey',
+  privateKeyPath: '',
+  hasPassword: false,
+  hasPassphrase: false,
+}
+
+export function SettingsPage() {
+  const { dark, onDarkChange } = useOutletContext<LayoutOutletContext>()
+  const { username: authUsername, setUsername: setAuthUsername } = useAuth()
+  const [ssh, setSsh] = useState<SshSettings>(emptySsh)
+  const [password, setPassword] = useState('')
+  const [passphrase, setPassphrase] = useState('')
+  const [clearPassword, setClearPassword] = useState(false)
+  const [clearPassphrase, setClearPassphrase] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const [accentColor, setAccentColor] = useState(readStoredAccent)
+  const [savingAppearance, setSavingAppearance] = useState(false)
+  const [appearanceMessage, setAppearanceMessage] = useState<string | null>(null)
+  const [appearanceError, setAppearanceError] = useState<string | null>(null)
+
+  const [adminUsername, setAdminUsername] = useState(authUsername || '')
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [savingAccount, setSavingAccount] = useState(false)
+  const [accountMessage, setAccountMessage] = useState<string | null>(null)
+  const [accountError, setAccountError] = useState<string | null>(null)
+
+  useEffect(() => {
+    setAdminUsername(authUsername || '')
+  }, [authUsername])
+
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const data = await fetchSettings()
+        if (!cancelled) {
+          setSsh(data.ssh)
+          const accent = data.appearance?.accentColor || DEFAULT_ACCENT
+          setAccentColor(accent)
+          applyAccentColor(accent)
+          setError(null)
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Failed to load settings')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const update = <K extends keyof SshSettings>(key: K, value: SshSettings[K]) => {
+    setSsh((prev) => ({ ...prev, [key]: value }))
+    setMessage(null)
+  }
+
+  const onSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    setSaving(true)
+    setMessage(null)
+    setError(null)
+    try {
+      const saved = await saveSettings({
+        ssh: {
+          host: ssh.host,
+          port: ssh.port,
+          username: ssh.username,
+          authMethod: ssh.authMethod,
+          privateKeyPath: ssh.privateKeyPath,
+          ...(password ? { password } : {}),
+          ...(passphrase ? { passphrase } : {}),
+          ...(clearPassword ? { clearPassword: true, password: '' } : {}),
+          ...(clearPassphrase ? { clearPassphrase: true, passphrase: '' } : {}),
+        },
+      })
+      setSsh(saved.ssh)
+      setPassword('')
+      setPassphrase('')
+      setClearPassword(false)
+      setClearPassphrase(false)
+      setMessage('SSH settings saved.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save settings')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const onAppearanceSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    setAppearanceError(null)
+    setAppearanceMessage(null)
+    const normalized = normalizeHex(accentColor)
+    if (!normalized) {
+      setAppearanceError('Enter a valid hex color like #0d7a6f')
+      return
+    }
+    setSavingAppearance(true)
+    try {
+      const saved = await saveSettings({ appearance: { accentColor: normalized } })
+      const next = applyAccentColor(saved.appearance.accentColor)
+      setAccentColor(next)
+      setAppearanceMessage('Appearance saved.')
+    } catch (err) {
+      setAppearanceError(err instanceof Error ? err.message : 'Failed to save appearance')
+    } finally {
+      setSavingAppearance(false)
+    }
+  }
+
+  const onAccountSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    setAccountError(null)
+    setAccountMessage(null)
+
+    if (newPassword && newPassword !== confirmPassword) {
+      setAccountError('New passwords do not match')
+      return
+    }
+
+    setSavingAccount(true)
+    try {
+      const result = await updateAccount({
+        currentPassword,
+        username: adminUsername.trim(),
+        ...(newPassword ? { newPassword, confirmPassword } : {}),
+      })
+      setAuthUsername(result.username)
+      setAdminUsername(result.username)
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      setAccountMessage('Admin account updated.')
+    } catch (err) {
+      setAccountError(err instanceof Error ? err.message : 'Failed to update account')
+    } finally {
+      setSavingAccount(false)
+    }
+  }
+
+  if (loading) {
+    return (
+      <main className="main">
+        <p className="empty">Loading settings…</p>
+      </main>
+    )
+  }
+
+  return (
+    <main className="main">
+      <div className="settings">
+        <header className="settings-header">
+          <h1>Settings</h1>
+          <p>Global configuration for PM2 GUI.</p>
+        </header>
+
+        {error && (
+          <div className="banner error" role="alert">
+            {error}
+            <button type="button" onClick={() => setError(null)} aria-label="Dismiss">
+              ×
+            </button>
+          </div>
+        )}
+        {message && (
+          <div className="banner success" role="status">
+            {message}
+          </div>
+        )}
+
+        {appearanceError && (
+          <div className="banner error" role="alert">
+            {appearanceError}
+            <button type="button" onClick={() => setAppearanceError(null)} aria-label="Dismiss">
+              ×
+            </button>
+          </div>
+        )}
+        {appearanceMessage && (
+          <div className="banner success" role="status">
+            {appearanceMessage}
+          </div>
+        )}
+
+        <form className="settings-card" onSubmit={onAppearanceSubmit}>
+          <div className="settings-card-head">
+            <h2>Appearance</h2>
+            <p>Theme mode and accent color for the interface.</p>
+          </div>
+
+          <div className="settings-grid">
+            <label className="field field-theme">
+              Theme
+              <div className="theme-row">
+                <ThemeToggle dark={dark} onChange={onDarkChange} />
+              </div>
+            </label>
+
+            <label className="field field-accent">
+              Accent color
+              <div className="accent-row">
+                <input
+                  type="color"
+                  className="accent-swatch"
+                  value={normalizeHex(accentColor) || DEFAULT_ACCENT}
+                  onChange={(e) => {
+                    setAccentColor(e.target.value)
+                    applyAccentColor(e.target.value)
+                    setAppearanceMessage(null)
+                  }}
+                  aria-label="Pick accent color"
+                />
+                <input
+                  value={accentColor}
+                  onChange={(e) => {
+                    setAccentColor(e.target.value)
+                    const normalized = normalizeHex(e.target.value)
+                    if (normalized) applyAccentColor(normalized)
+                    setAppearanceMessage(null)
+                  }}
+                  placeholder="#0d7a6f"
+                  spellCheck={false}
+                  autoComplete="off"
+                  required
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setAccentColor(DEFAULT_ACCENT)
+                    applyAccentColor(DEFAULT_ACCENT)
+                    setAppearanceMessage(null)
+                  }}
+                >
+                  Reset
+                </button>
+              </div>
+            </label>
+          </div>
+
+          <div className="settings-actions">
+            <button type="submit" className="btn btn-start" disabled={savingAppearance}>
+              {savingAppearance ? 'Saving…' : 'Save appearance'}
+            </button>
+          </div>
+        </form>
+
+        <form className="settings-card" onSubmit={onSubmit}>
+          <div className="settings-card-head">
+            <h2>SSH server</h2>
+            <p>Connection details for the remote host this GUI manages.</p>
+          </div>
+
+          <div className="settings-grid">
+            <label className="field">
+              Host
+              <input
+                value={ssh.host}
+                onChange={(e) => update('host', e.target.value)}
+                placeholder="example.com or 192.168.1.10"
+                autoComplete="off"
+                required
+              />
+            </label>
+
+            <label className="field field-sm">
+              Port
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                value={ssh.port}
+                onChange={(e) => update('port', Number(e.target.value) || 22)}
+                required
+              />
+            </label>
+
+            <label className="field">
+              Username
+              <input
+                value={ssh.username}
+                onChange={(e) => update('username', e.target.value)}
+                placeholder="root"
+                autoComplete="username"
+                required
+              />
+            </label>
+
+            <label className="field">
+              Auth method
+              <select
+                value={ssh.authMethod}
+                onChange={(e) => update('authMethod', e.target.value as SshAuthMethod)}
+              >
+                <option value="privateKey">Private key</option>
+                <option value="password">Password</option>
+              </select>
+            </label>
+          </div>
+
+          {ssh.authMethod === 'privateKey' ? (
+            <div className="settings-grid">
+              <label className="field field-wide">
+                Private key path
+                <input
+                  value={ssh.privateKeyPath}
+                  onChange={(e) => update('privateKeyPath', e.target.value)}
+                  placeholder="/home/user/.ssh/id_ed25519"
+                  autoComplete="off"
+                />
+              </label>
+              <label className="field">
+                Key passphrase
+                <input
+                  type="password"
+                  value={passphrase}
+                  onChange={(e) => {
+                    setPassphrase(e.target.value)
+                    setClearPassphrase(false)
+                  }}
+                  placeholder={ssh.hasPassphrase ? '•••••••• (saved)' : 'Optional'}
+                  autoComplete="new-password"
+                />
+              </label>
+              {ssh.hasPassphrase && (
+                <label className="field field-check">
+                  <input
+                    type="checkbox"
+                    checked={clearPassphrase}
+                    onChange={(e) => {
+                      setClearPassphrase(e.target.checked)
+                      if (e.target.checked) setPassphrase('')
+                    }}
+                  />
+                  Clear saved passphrase
+                </label>
+              )}
+            </div>
+          ) : (
+            <div className="settings-grid">
+              <label className="field">
+                Password
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value)
+                    setClearPassword(false)
+                  }}
+                  placeholder={ssh.hasPassword ? '•••••••• (saved)' : 'SSH password'}
+                  autoComplete="new-password"
+                />
+              </label>
+              {ssh.hasPassword && (
+                <label className="field field-check">
+                  <input
+                    type="checkbox"
+                    checked={clearPassword}
+                    onChange={(e) => {
+                      setClearPassword(e.target.checked)
+                      if (e.target.checked) setPassword('')
+                    }}
+                  />
+                  Clear saved password
+                </label>
+              )}
+            </div>
+          )}
+
+          <div className="settings-actions">
+            <button type="submit" className="btn btn-start" disabled={saving}>
+              {saving ? 'Saving…' : 'Save SSH settings'}
+            </button>
+          </div>
+        </form>
+
+        {accountError && (
+          <div className="banner error" role="alert">
+            {accountError}
+            <button type="button" onClick={() => setAccountError(null)} aria-label="Dismiss">
+              ×
+            </button>
+          </div>
+        )}
+        {accountMessage && (
+          <div className="banner success" role="status">
+            {accountMessage}
+          </div>
+        )}
+
+        <form className="settings-card" onSubmit={onAccountSubmit}>
+          <div className="settings-card-head">
+            <h2>Admin account</h2>
+            <p>Change the username or password used to sign in to PM2 GUI.</p>
+          </div>
+
+          <div className="settings-grid">
+            <label className="field">
+              Username
+              <input
+                value={adminUsername}
+                onChange={(e) => {
+                  setAdminUsername(e.target.value)
+                  setAccountMessage(null)
+                }}
+                autoComplete="username"
+                minLength={3}
+                maxLength={64}
+                required
+              />
+            </label>
+
+            <label className="field">
+              Current password
+              <input
+                type="password"
+                value={currentPassword}
+                onChange={(e) => {
+                  setCurrentPassword(e.target.value)
+                  setAccountMessage(null)
+                }}
+                autoComplete="current-password"
+                required
+              />
+            </label>
+
+            <label className="field">
+              New password
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => {
+                  setNewPassword(e.target.value)
+                  setAccountMessage(null)
+                }}
+                autoComplete="new-password"
+                minLength={8}
+                maxLength={128}
+                placeholder="Leave blank to keep current"
+              />
+            </label>
+
+            <label className="field">
+              Confirm new password
+              <input
+                type="password"
+                value={confirmPassword}
+                onChange={(e) => {
+                  setConfirmPassword(e.target.value)
+                  setAccountMessage(null)
+                }}
+                autoComplete="new-password"
+                minLength={8}
+                maxLength={128}
+                disabled={!newPassword}
+              />
+            </label>
+          </div>
+
+          <div className="settings-actions">
+            <button type="submit" className="btn btn-start" disabled={savingAccount}>
+              {savingAccount ? 'Saving…' : 'Save account'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </main>
+  )
+}
