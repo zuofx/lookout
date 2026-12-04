@@ -237,10 +237,10 @@ If the tunnel serves LOOKOUT under a **path** on a shared host (e.g. `https://al
 BASE_PATH=/chariot npm run build
 ```
 
-2. Put `BASE_PATH` in `launch.sh` (must match the tunnel path, including the leading slash):
+2. Set the same prefix in `launch.sh` (or export it before start):
 
 ```bash
-HOST=127.0.0.1 BASE_PATH=/chariot NODE_ENV=production node server/index.js
+BASE_PATH=/chariot
 ```
 
 3. Restart:
