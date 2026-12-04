@@ -210,12 +210,20 @@ export function shouldUseSecureCookies(req) {
   return Boolean(req?.secure)
 }
 
+/** Cookie path must match the public URL prefix (e.g. /chariot behind a tunnel path). */
+export function cookiePath() {
+  const raw = String(process.env.BASE_PATH || '').trim()
+  if (!raw || raw === '/') return '/'
+  const withSlash = raw.startsWith('/') ? raw : `/${raw}`
+  return withSlash.replace(/\/+$/, '') || '/'
+}
+
 export function setSessionCookie(res, token, req, { rememberMe = false } = {}) {
   const options = {
     httpOnly: true,
     sameSite: 'strict',
     secure: shouldUseSecureCookies(req),
-    path: '/',
+    path: cookiePath(),
   }
   if (rememberMe) {
     // Persistent cookie aligned with long server TTL
@@ -230,6 +238,6 @@ export function clearSessionCookie(res, req) {
     httpOnly: true,
     sameSite: 'strict',
     secure: shouldUseSecureCookies(req),
-    path: '/',
+    path: cookiePath(),
   })
 }

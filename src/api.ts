@@ -10,7 +10,7 @@ import type {
   SystemStats,
 } from './types'
 
-const BASE = '/api'
+const BASE = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/api`
 
 export class ApiError extends Error {
   status: number

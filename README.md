@@ -99,6 +99,7 @@ cd /ABS/PATH/TO/lookout/
 # PM2 startup PATH often has no nvm — put your Node bin first:
 export PATH="$HOME/.nvm/versions/node/v26.12.1/bin:$PATH"
 # Bind localhost for cloudflared; cookies auto-secure when X-Forwarded-Proto=https
+# Optional: BASE_PATH=/chariot when the tunnel exposes a path prefix (see Cloudflare Tunnel below)
 HOST=127.0.0.1 NODE_ENV=production node server/index.js
 ```
 
@@ -194,11 +195,68 @@ Keep the app bound to localhost. Point a tunnel ingress at `http://127.0.0.1:384
 - Express `trust proxy` is enabled so `Secure` cookies are set when `X-Forwarded-Proto=https`.
 - Do **not** publish port `3847` on the LAN/WAN directly.
 
-Example mental model:
-
 ```text
 Internet → cloudflared → 127.0.0.1:3847 → LOOKOUT
 ```
+
+#### Dedicated hostname (recommended)
+
+Give LOOKOUT its own hostname with **no path prefix**:
+
+| Cloudflare Tunnel field | Value |
+|---|---|
+| Public hostname | e.g. `lookout.example.com` |
+| Path | *(leave empty)* |
+| Service | `http://127.0.0.1:3847` |
+
+Build and run with the default site root (no `BASE_PATH`):
+
+```bash
+npm run build
+# launch.sh: HOST=127.0.0.1 NODE_ENV=production node server/index.js
+pm2 restart LOOKOUT
+```
+
+Open `https://lookout.example.com/`.
+
+#### Path-based hostname (shared domain)
+
+If the tunnel serves LOOKOUT under a **path** on a shared host (e.g. `https://all.example.com/chariot`), cloudflared forwards the full path (`/chariot/...`) to the origin. The app must know that public prefix via `BASE_PATH`.
+
+| Cloudflare Tunnel field | Value |
+|---|---|
+| Public hostname | e.g. `all.example.com` |
+| Path | e.g. `chariot` |
+| Service | `http://127.0.0.1:3847` |
+
+1. Set the same prefix when **building** the frontend and when **running** the server:
+
+```bash
+BASE_PATH=/chariot npm run build
+```
+
+2. Put `BASE_PATH` in `launch.sh` (must match the tunnel path, including the leading slash):
+
+```bash
+HOST=127.0.0.1 BASE_PATH=/chariot NODE_ENV=production node server/index.js
+```
+
+3. Restart:
+
+```bash
+pm2 restart LOOKOUT
+```
+
+4. Open `https://all.example.com/chariot/` (trailing slash). Assets, API, React Router, and session cookies all use that prefix.
+
+Rebuild with `BASE_PATH` whenever you change the UI:
+
+```bash
+BASE_PATH=/chariot npm run build
+pm2 restart LOOKOUT
+```
+
+Without matching `BASE_PATH` on both build and runtime, the HTML loads but `/assets/...` and `/api/...` hit the wrong origin (often another app on the same hostname) and fail with MIME/CSP errors.
 
 ### Persist across reboots
 
@@ -210,12 +268,14 @@ pm2 startup    # follow the printed systemd command (run once)
 
 Or add the same `pm2 start .../lookout/launch.sh -n LOOKOUT` line to your boot script (e.g. `~/chariot.sh`) if you already use one.
 
-After UI changes:
+After UI changes (no path prefix):
 
 ```bash
 npm run build
 pm2 restart LOOKOUT
 ```
+
+If you use a tunnel path prefix, include `BASE_PATH` on the build (see above).
 
 ---
 
@@ -225,6 +285,7 @@ pm2 restart LOOKOUT
 |---|---|---|
 | `HOST` | `127.0.0.1` | Bind address (keep localhost when using cloudflared) |
 | `PORT` | `3847` | Listen port |
+| `BASE_PATH` | *(empty)* | Public URL path prefix when behind a path-based tunnel (e.g. `/chariot`). Must be set for **both** `vite build` and the Node server, and must match the Cloudflare Tunnel path. Leave unset for a dedicated hostname or local access at `/`. |
 | `COOKIE_SECURE` | auto | `1` force Secure cookies, `0` force off; otherwise derived from `req.secure` / proxy |
 
 ---
@@ -274,7 +335,7 @@ launch.sh            Production start helper (localhost bind)
 | Command | Description |
 |---|---|
 | `npm run dev` | API + Vite concurrently |
-| `npm run build` | Typecheck + production frontend build |
+| `npm run build` | Typecheck + production frontend build (set `BASE_PATH=/…` when using a tunnel path prefix) |
 | `npm start` | Serve API + `dist/` |
 | `npm run lint` | oxlint |
 

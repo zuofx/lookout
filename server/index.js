@@ -57,6 +57,15 @@ const TRUSTED_SOURCES_PATH = path.join(__dirname, 'trusted-sources.json')
 const PORT = process.env.PORT || 3847
 const HOST = process.env.HOST || '127.0.0.1'
 
+/** Public URL prefix when behind a path-based tunnel (e.g. /chariot). Empty = site root. */
+function normalizeBasePath(raw) {
+  const value = String(raw || '').trim()
+  if (!value || value === '/') return ''
+  const withSlash = value.startsWith('/') ? value : `/${value}`
+  return withSlash.replace(/\/+$/, '')
+}
+const BASE_PATH = normalizeBasePath(process.env.BASE_PATH)
+
 const DEFAULT_ACCENT = '#ff7800'
 
 const DEFAULT_SETTINGS = {
@@ -270,11 +279,16 @@ app.use(
       useDefaults: true,
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'"],
+        scriptSrc: [
+          "'self'",
+          'https://static.cloudflareinsights.com',
+          // Cloudflare Web Analytics inline loader (zone-injected)
+          "'sha256-0jAUB4Ji7RCBDzQlpJoQr1s/Q+4+5hojDaqH3SJviHw='",
+        ],
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
         imgSrc: ["'self'", 'data:'],
-        connectSrc: ["'self'"],
+        connectSrc: ["'self'", 'https://cloudflareinsights.com'],
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
         formAction: ["'self'"],
@@ -288,6 +302,19 @@ app.use(
 )
 app.use(express.json({ limit: '32kb' }))
 app.use(cookieParser())
+
+// Strip the public path prefix so the rest of the app can stay rooted at /.
+// cloudflared path ingress forwards the full URL (e.g. /chariot/api/... → origin).
+if (BASE_PATH) {
+  app.use((req, res, next) => {
+    const url = req.url || '/'
+    if (url === BASE_PATH || url.startsWith(`${BASE_PATH}/`) || url.startsWith(`${BASE_PATH}?`)) {
+      req.url = url.slice(BASE_PATH.length) || '/'
+      return next()
+    }
+    res.status(404).type('text/plain').send('Not found')
+  })
+}
 
 const distPath = path.join(__dirname, '..', 'dist')
 
@@ -1012,12 +1039,17 @@ app.use('/api', (_req, res) => {
 })
 
 app.use((req, res, next) => {
-  if (req.method !== 'GET' || req.path.startsWith('/api')) return next()
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next()
+  if (req.path.startsWith('/api')) return next()
+  // Never SPA-fallback extensioned asset URLs (avoids caching index.html as JS/CSS).
+  if (path.extname(req.path)) return next()
   const index = path.join(distPath, 'index.html')
-  if (fs.existsSync(index)) return res.sendFile(index)
-  next()
+  if (!fs.existsSync(index)) return next()
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private')
+  return res.sendFile(index)
 })
 
 app.listen(PORT, HOST, () => {
-  console.log(`LOOKOUT listening on http://${HOST}:${PORT}`)
+  const publicPath = BASE_PATH || '/'
+  console.log(`LOOKOUT listening on http://${HOST}:${PORT}${publicPath === '/' ? '' : publicPath}`)
 })

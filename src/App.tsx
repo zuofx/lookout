@@ -79,9 +79,11 @@ function AppRoutes() {
   )
 }
 
+const ROUTER_BASENAME = import.meta.env.BASE_URL.replace(/\/$/, '') || '/'
+
 export default function App() {
   return (
-    <BrowserRouter>
+    <BrowserRouter basename={ROUTER_BASENAME === '/' ? undefined : ROUTER_BASENAME}>
       <AuthProvider>
         <AppRoutes />
       </AuthProvider>
