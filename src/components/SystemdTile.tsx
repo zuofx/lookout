@@ -197,10 +197,16 @@ export function SystemdTile({
             className="btn btn-danger"
             disabled={busy}
             onClick={() => {
-              if (confirm(`Remove "${unit.unit}" from the dashboard?`)) onRemove()
+              if (
+                confirm(
+                  `Remove "${unit.unit}" from the dashboard only?\n\nThe systemd unit itself will not be stopped or deleted.`,
+                )
+              ) {
+                onRemove()
+              }
             }}
           >
-            Remove
+            Remove from dashboard
           </button>
         )}
       </div>

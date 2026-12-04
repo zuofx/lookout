@@ -56,20 +56,21 @@ export function moveInVisibleOrder(
   fromId: string,
   toId: string,
 ): string[] {
-  if (fromId === toId) return normalizeOrder(order, visibleIds)
+  if (fromId === toId) return order
 
-  const normalized = normalizeOrder(order, visibleIds)
+  // Keep non-visible (e.g. hidden) ids in place; only reorder the visible subset.
+  const base = normalizeOrder(order, [...order, ...visibleIds])
   const visibleSet = new Set(visibleIds)
-  const visible = normalized.filter((id) => visibleSet.has(id))
+  const visible = base.filter((id) => visibleSet.has(id))
 
   const from = visible.indexOf(fromId)
   const to = visible.indexOf(toId)
-  if (from < 0 || to < 0) return normalized
+  if (from < 0 || to < 0) return base
 
   const nextVisible = [...visible]
   const [item] = nextVisible.splice(from, 1)
   nextVisible.splice(to, 0, item)
 
   let i = 0
-  return normalized.map((id) => (visibleSet.has(id) ? nextVisible[i++] : id))
+  return base.map((id) => (visibleSet.has(id) ? nextVisible[i++] : id))
 }

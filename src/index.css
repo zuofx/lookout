@@ -21,6 +21,10 @@
   --online: #e56b00;
   --stopped: #6b6b6b;
   --errored: #b42318;
+  --status-running: #2563eb;
+  --status-online: #16a34a;
+  --status-stopped: #dc2626;
+  --status-inactive: #6b6b6b;
   --tile-radius: 14px;
   --font: 'DM Sans', ui-sans-serif, system-ui, sans-serif;
   --mono: 'IBM Plex Mono', ui-monospace, monospace;
@@ -31,8 +35,11 @@
   --grid-line: rgba(26, 26, 26, 0.04);
   --tile-hover-shadow: 0 1px 0 rgba(255, 255, 255, 0.8) inset, 0 16px 40px rgba(0, 0, 0, 0.12);
   --badge-bg: #e5e5e5;
+  --badge-running-bg: #dbeafe;
+  --badge-online-bg: #dcfce7;
   --badge-errored-bg: #fce8e6;
-  --badge-stopped-bg: #e8e8e8;
+  --badge-stopped-bg: #fee2e2;
+  --badge-inactive-bg: #e8e8e8;
   --btn-hover-bg: #fff;
   --btn-stop-bg: #fff7ed;
   --btn-stop-border: #fdba74;
@@ -86,6 +93,10 @@
   --online: #ff9933;
   --stopped: #a3a3a3;
   --errored: #f87171;
+  --status-running: #60a5fa;
+  --status-online: #4ade80;
+  --status-stopped: #f87171;
+  --status-inactive: #a3a3a3;
   --shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 12px 32px rgba(0, 0, 0, 0.35);
   --topbar-bg: rgba(18, 18, 18, 0.75);
   --atmosphere-a: rgba(255, 120, 0, 0.14);
@@ -93,8 +104,11 @@
   --grid-line: rgba(236, 236, 236, 0.04);
   --tile-hover-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 16px 40px rgba(0, 0, 0, 0.4);
   --badge-bg: #2e2e2e;
+  --badge-running-bg: rgba(96, 165, 250, 0.18);
+  --badge-online-bg: rgba(74, 222, 128, 0.16);
   --badge-errored-bg: rgba(248, 113, 113, 0.15);
-  --badge-stopped-bg: #2e2e2e;
+  --badge-stopped-bg: rgba(248, 113, 113, 0.15);
+  --badge-inactive-bg: #2e2e2e;
   --btn-hover-bg: #2a2a2a;
   --btn-stop-bg: rgba(251, 191, 36, 0.12);
   --btn-stop-border: rgba(251, 191, 36, 0.4);
@@ -388,7 +402,7 @@ code {
 }
 
 .badge-hidden {
-  background: var(--badge-stopped-bg);
+  background: var(--badge-inactive-bg);
   color: var(--ink-faint);
 }
 
@@ -1018,19 +1032,24 @@ code {
   bottom: 12px;
   width: 3px;
   border-radius: 0 3px 3px 0;
-  background: var(--stopped);
+  background: var(--status-inactive);
+}
+
+.tile.status-running::before {
+  background: var(--status-running);
 }
 
 .tile.status-online::before,
-.tile.status-running::before,
 .tile.status-active::before {
-  background: var(--online);
+  background: var(--status-online);
 }
 
 .tile.status-errored::before,
 .tile.status-dead::before,
-.tile.status-failed::before {
-  background: var(--errored);
+.tile.status-failed::before,
+.tile.status-stopped::before,
+.tile.status-exited::before {
+  background: var(--status-stopped);
 }
 
 .tile.status-stopping::before,
@@ -1042,10 +1061,9 @@ code {
   background: var(--warn);
 }
 
-.tile.status-exited::before,
 .tile.status-created::before,
 .tile.status-inactive::before {
-  background: var(--stopped);
+  background: var(--status-inactive);
 }
 
 .tile-head {
@@ -1105,14 +1123,18 @@ code {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   background: var(--badge-bg);
-  color: var(--stopped);
+  color: var(--status-inactive);
+}
+
+.badge-running {
+  background: var(--badge-running-bg);
+  color: var(--status-running);
 }
 
 .badge-online,
-.badge-running,
 .badge-active {
-  background: var(--accent-soft);
-  color: var(--online);
+  background: var(--badge-online-bg);
+  color: var(--status-online);
 }
 
 .badge-errored,
@@ -1123,12 +1145,16 @@ code {
 }
 
 .badge-stopped,
+.badge-exited {
+  background: var(--badge-stopped-bg);
+  color: var(--status-stopped);
+}
+
 .badge-stopping,
-.badge-exited,
 .badge-created,
 .badge-inactive {
-  background: var(--badge-stopped-bg);
-  color: var(--stopped);
+  background: var(--badge-inactive-bg);
+  color: var(--status-inactive);
 }
 
 .badge-paused,

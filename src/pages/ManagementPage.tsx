@@ -126,16 +126,17 @@ export function ManagementPage({ onHostname }: Props) {
     [orderedSystemd, hiddenStore.systemd, showHidden.systemd],
   )
 
-  // Keep saved order in sync when new tiles appear
+  // Keep saved order in sync when new tiles appear.
+  // Skip empty sections so the initial [] load does not wipe localStorage.
   useEffect(() => {
     const pm2Ids = processes.map((p) => String(p.uniqueId || p.id))
     const dockerIds = containers.map((c) => c.id)
     const systemdIds = systemdUnits.map((u) => u.id)
     setOrderStore((prev) => {
       const next = {
-        pm2: normalizeOrder(prev.pm2, pm2Ids),
-        docker: normalizeOrder(prev.docker, dockerIds),
-        systemd: normalizeOrder(prev.systemd, systemdIds),
+        pm2: pm2Ids.length > 0 ? normalizeOrder(prev.pm2, pm2Ids) : prev.pm2,
+        docker: dockerIds.length > 0 ? normalizeOrder(prev.docker, dockerIds) : prev.docker,
+        systemd: systemdIds.length > 0 ? normalizeOrder(prev.systemd, systemdIds) : prev.systemd,
       }
       if (
         next.pm2.join('\0') === prev.pm2.join('\0') &&
