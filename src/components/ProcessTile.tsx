@@ -1,11 +1,20 @@
 import { useState, type ReactNode } from 'react'
 import type { Pm2Process } from '../types'
 
+interface TileActions {
+  start?: boolean
+  stop?: boolean
+  restart?: boolean
+  edit?: boolean
+  delete?: boolean
+}
+
 interface Props {
   process: Pm2Process
   busy: boolean
   hidden?: boolean
   dragHandle?: ReactNode
+  actions?: TileActions
   onAction: (action: 'start' | 'stop' | 'restart' | 'reload' | 'delete') => void
   onSaveMeta: (data: { displayName: string; description: string }) => Promise<void>
   onRename: (name: string) => Promise<void>
@@ -22,12 +31,18 @@ export function ProcessTile({
   busy,
   hidden = false,
   dragHandle,
+  actions = {},
   onAction,
   onSaveMeta,
   onRename,
   onHide,
   onUnhide,
 }: Props) {
+  const canStart = actions.start !== false
+  const canStop = actions.stop !== false
+  const canRestart = actions.restart !== false
+  const canEdit = actions.edit !== false
+  const canDelete = actions.delete !== false
   const [editing, setEditing] = useState(false)
   const [displayName, setDisplayName] = useState(process.displayName)
   const [pm2Name, setPm2Name] = useState(process.name)
@@ -71,9 +86,9 @@ export function ProcessTile({
           <button
             type="button"
             className="tile-name"
-            disabled={busy}
+            disabled={busy || !canEdit}
             onClick={openEdit}
-            title="Edit"
+            title={canEdit ? 'Edit' : undefined}
           >
             {process.displayName}
           </button>
@@ -135,34 +150,52 @@ export function ProcessTile({
       </dl>
 
       <div className="tile-actions">
-        {isStopped || process.status === 'errored' ? (
-          <button type="button" className="btn btn-start" disabled={busy} onClick={() => onAction('start')}>
-            Start
-          </button>
-        ) : (
-          <button type="button" className="btn btn-stop" disabled={busy} onClick={() => onAction('stop')}>
-            Stop
+        {isStopped || process.status === 'errored'
+          ? canStart && (
+              <button
+                type="button"
+                className="btn btn-start"
+                disabled={busy}
+                onClick={() => onAction('start')}
+              >
+                Start
+              </button>
+            )
+          : canStop && (
+              <button
+                type="button"
+                className="btn btn-stop"
+                disabled={busy}
+                onClick={() => onAction('stop')}
+              >
+                Stop
+              </button>
+            )}
+        {canRestart && (
+          <button
+            type="button"
+            className="btn"
+            disabled={busy || !isOnline}
+            onClick={() => onAction('restart')}
+          >
+            Restart
           </button>
         )}
-        <button
-          type="button"
-          className="btn"
-          disabled={busy || !isOnline}
-          onClick={() => onAction('restart')}
-        >
-          Restart
-        </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={busy || !isOnline}
-          onClick={() => onAction('reload')}
-        >
-          Reload
-        </button>
-        <button type="button" className="btn" disabled={busy} onClick={openEdit}>
-          Edit
-        </button>
+        {canRestart && (
+          <button
+            type="button"
+            className="btn"
+            disabled={busy || !isOnline}
+            onClick={() => onAction('reload')}
+          >
+            Reload
+          </button>
+        )}
+        {canEdit && (
+          <button type="button" className="btn" disabled={busy} onClick={openEdit}>
+            Edit
+          </button>
+        )}
         {hidden ? (
           <button type="button" className="btn" disabled={busy} onClick={onUnhide}>
             Unhide
@@ -172,16 +205,18 @@ export function ProcessTile({
             Hide
           </button>
         )}
-        <button
-          type="button"
-          className="btn btn-danger"
-          disabled={busy}
-          onClick={() => {
-            if (confirm(`Delete process "${process.name}"?`)) onAction('delete')
-          }}
-        >
-          Delete
-        </button>
+        {canDelete && (
+          <button
+            type="button"
+            className="btn btn-danger"
+            disabled={busy}
+            onClick={() => {
+              if (confirm(`Delete process "${process.name}"?`)) onAction('delete')
+            }}
+          >
+            Delete
+          </button>
+        )}
       </div>
 
       {editing && (

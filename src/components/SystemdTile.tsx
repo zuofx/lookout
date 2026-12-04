@@ -1,11 +1,20 @@
 import { useState, type ReactNode } from 'react'
 import type { SystemdUnit } from '../types'
 
+interface TileActions {
+  start?: boolean
+  stop?: boolean
+  restart?: boolean
+  edit?: boolean
+  delete?: boolean
+}
+
 interface Props {
   unit: SystemdUnit
   busy: boolean
   hidden?: boolean
   dragHandle?: ReactNode
+  actions?: TileActions
   onAction: (action: 'start' | 'stop' | 'restart' | 'reload') => void
   onSaveMeta: (data: { displayName: string; description: string }) => Promise<void>
   onRemove: () => void
@@ -18,12 +27,18 @@ export function SystemdTile({
   busy,
   hidden = false,
   dragHandle,
+  actions = {},
   onAction,
   onSaveMeta,
   onRemove,
   onHide,
   onUnhide,
 }: Props) {
+  const canStart = actions.start !== false
+  const canStop = actions.stop !== false
+  const canRestart = actions.restart !== false
+  const canEdit = actions.edit !== false
+  const canDelete = actions.delete !== false
   const [editing, setEditing] = useState(false)
   const [displayName, setDisplayName] = useState(unit.displayName)
   const [description, setDescription] = useState(unit.description)
@@ -60,9 +75,9 @@ export function SystemdTile({
           <button
             type="button"
             className="tile-name"
-            disabled={busy}
+            disabled={busy || !canEdit}
             onClick={openEdit}
-            title="Edit"
+            title={canEdit ? 'Edit' : undefined}
           >
             {unit.displayName}
           </button>
@@ -121,34 +136,52 @@ export function SystemdTile({
       </dl>
 
       <div className="tile-actions">
-        {isRunning ? (
-          <button type="button" className="btn btn-stop" disabled={busy} onClick={() => onAction('stop')}>
-            Stop
-          </button>
-        ) : (
+        {isRunning
+          ? canStop && (
+              <button
+                type="button"
+                className="btn btn-stop"
+                disabled={busy}
+                onClick={() => onAction('stop')}
+              >
+                Stop
+              </button>
+            )
+          : canStart && (
+              <button
+                type="button"
+                className="btn btn-start"
+                disabled={busy}
+                onClick={() => onAction('start')}
+              >
+                Start
+              </button>
+            )}
+        {canRestart && (
           <button
             type="button"
-            className="btn btn-start"
-            disabled={busy}
-            onClick={() => onAction('start')}
+            className="btn"
+            disabled={busy || (!isRunning && !isFailed)}
+            onClick={() => onAction('restart')}
           >
-            Start
+            Restart
           </button>
         )}
-        <button
-          type="button"
-          className="btn"
-          disabled={busy || (!isRunning && !isFailed)}
-          onClick={() => onAction('restart')}
-        >
-          Restart
-        </button>
-        <button type="button" className="btn" disabled={busy || !isRunning} onClick={() => onAction('reload')}>
-          Reload
-        </button>
-        <button type="button" className="btn" disabled={busy} onClick={openEdit}>
-          Edit
-        </button>
+        {canRestart && (
+          <button
+            type="button"
+            className="btn"
+            disabled={busy || !isRunning}
+            onClick={() => onAction('reload')}
+          >
+            Reload
+          </button>
+        )}
+        {canEdit && (
+          <button type="button" className="btn" disabled={busy} onClick={openEdit}>
+            Edit
+          </button>
+        )}
         {hidden ? (
           <button type="button" className="btn" disabled={busy} onClick={onUnhide}>
             Unhide
@@ -158,16 +191,18 @@ export function SystemdTile({
             Hide
           </button>
         )}
-        <button
-          type="button"
-          className="btn btn-danger"
-          disabled={busy}
-          onClick={() => {
-            if (confirm(`Remove "${unit.unit}" from the dashboard?`)) onRemove()
-          }}
-        >
-          Remove
-        </button>
+        {canDelete && (
+          <button
+            type="button"
+            className="btn btn-danger"
+            disabled={busy}
+            onClick={() => {
+              if (confirm(`Remove "${unit.unit}" from the dashboard?`)) onRemove()
+            }}
+          >
+            Remove
+          </button>
+        )}
       </div>
 
       {editing && (

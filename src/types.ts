@@ -7,6 +7,70 @@ export type ProcessStatus =
   | 'one-launch-status'
   | string
 
+export interface UserPermissions {
+  viewPm2: boolean
+  viewDocker: boolean
+  viewSystemd: boolean
+  viewResources: boolean
+  start: boolean
+  stop: boolean
+  restart: boolean
+  edit: boolean
+  delete: boolean
+  reboot: boolean
+}
+
+export type UserRole = 'admin' | 'user'
+
+export interface LookoutUser {
+  id: string
+  username: string
+  role: UserRole
+  isAdmin: boolean
+  permissions: UserPermissions
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+export const DEFAULT_PERMISSIONS: UserPermissions = {
+  viewPm2: true,
+  viewDocker: true,
+  viewSystemd: true,
+  viewResources: true,
+  start: true,
+  stop: true,
+  restart: true,
+  edit: true,
+  delete: false,
+  reboot: false,
+}
+
+export const FULL_PERMISSIONS: UserPermissions = {
+  viewPm2: true,
+  viewDocker: true,
+  viewSystemd: true,
+  viewResources: true,
+  start: true,
+  stop: true,
+  restart: true,
+  edit: true,
+  delete: true,
+  reboot: true,
+}
+
+export const PERMISSION_LABELS: { key: keyof UserPermissions; label: string; group: string }[] = [
+  { key: 'viewPm2', label: 'View PM2', group: 'Sections' },
+  { key: 'viewDocker', label: 'View Docker', group: 'Sections' },
+  { key: 'viewSystemd', label: 'View systemd', group: 'Sections' },
+  { key: 'viewResources', label: 'View resources', group: 'Sections' },
+  { key: 'start', label: 'Start', group: 'Actions' },
+  { key: 'stop', label: 'Stop', group: 'Actions' },
+  { key: 'restart', label: 'Restart / reload', group: 'Actions' },
+  { key: 'edit', label: 'Edit / rename / add', group: 'Actions' },
+  { key: 'delete', label: 'Delete / remove', group: 'Actions' },
+  { key: 'reboot', label: 'Reboot VM', group: 'Host' },
+]
+
 export interface Pm2Process {
   id: number
   pid: number

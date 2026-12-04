@@ -43,16 +43,27 @@ interface Props {
 }
 
 export function ManagementPage({ onHostname }: Props) {
-  const { refresh: refreshAuth } = useAuth()
+  const { refresh: refreshAuth, permissions } = useAuth()
+  const canViewPm2 = permissions.viewPm2
+  const canViewDocker = permissions.viewDocker
+  const canViewSystemd = permissions.viewSystemd
+  const canViewResources = permissions.viewResources
+  const tileActions = {
+    start: permissions.start,
+    stop: permissions.stop,
+    restart: permissions.restart,
+    edit: permissions.edit,
+    delete: permissions.delete,
+  }
   const [processes, setProcesses] = useState<Pm2Process[]>([])
   const [containers, setContainers] = useState<DockerContainer[]>([])
   const [systemdUnits, setSystemdUnits] = useState<SystemdUnit[]>([])
   const [error, setError] = useState<string | null>(null)
   const [dockerError, setDockerError] = useState<string | null>(null)
   const [systemdError, setSystemdError] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [dockerLoading, setDockerLoading] = useState(true)
-  const [systemdLoading, setSystemdLoading] = useState(true)
+  const [loading, setLoading] = useState(canViewPm2)
+  const [dockerLoading, setDockerLoading] = useState(canViewDocker)
+  const [systemdLoading, setSystemdLoading] = useState(canViewSystemd)
   const [busyIds, setBusyIds] = useState<Set<number>>(new Set())
   const [busyContainers, setBusyContainers] = useState<Set<string>>(new Set())
   const [busySystemd, setBusySystemd] = useState<Set<string>>(new Set())
@@ -140,6 +151,11 @@ export function ManagementPage({ onHostname }: Props) {
 
   const refresh = useCallback(
     async (silent = false) => {
+      if (!canViewPm2) {
+        setProcesses([])
+        setLoading(false)
+        return
+      }
       try {
         if (!silent) setLoading(true)
         const data = await fetchProcesses()
@@ -156,11 +172,16 @@ export function ManagementPage({ onHostname }: Props) {
         setLoading(false)
       }
     },
-    [onHostname, refreshAuth],
+    [canViewPm2, onHostname, refreshAuth],
   )
 
   const refreshDocker = useCallback(
     async (silent = false) => {
+      if (!canViewDocker) {
+        setContainers([])
+        setDockerLoading(false)
+        return
+      }
       try {
         if (!silent) setDockerLoading(true)
         const data = await fetchContainers()
@@ -176,11 +197,16 @@ export function ManagementPage({ onHostname }: Props) {
         setDockerLoading(false)
       }
     },
-    [refreshAuth],
+    [canViewDocker, refreshAuth],
   )
 
   const refreshSystemd = useCallback(
     async (silent = false) => {
+      if (!canViewSystemd) {
+        setSystemdUnits([])
+        setSystemdLoading(false)
+        return
+      }
       try {
         if (!silent) setSystemdLoading(true)
         const data = await fetchSystemdUnits()
@@ -196,7 +222,7 @@ export function ManagementPage({ onHostname }: Props) {
         setSystemdLoading(false)
       }
     },
-    [refreshAuth],
+    [canViewSystemd, refreshAuth],
   )
 
   useEffect(() => {
@@ -278,35 +304,50 @@ export function ManagementPage({ onHostname }: Props) {
     <>
       <div className="stats-bar">
         <div className="stats">
-          <span>
-            <strong>{processes.length}</strong> pm2
-          </span>
-          <span className="stat-online">
-            <strong>{online}</strong> online
-          </span>
-          <span className="stat-stopped">
-            <strong>{stopped}</strong> stopped
-          </span>
-          {errored > 0 && (
-            <span className="stat-errored">
-              <strong>{errored}</strong> errored
-            </span>
+          {canViewPm2 && (
+            <>
+              <span>
+                <strong>{processes.length}</strong> pm2
+              </span>
+              <span className="stat-online">
+                <strong>{online}</strong> online
+              </span>
+              <span className="stat-stopped">
+                <strong>{stopped}</strong> stopped
+              </span>
+              {errored > 0 && (
+                <span className="stat-errored">
+                  <strong>{errored}</strong> errored
+                </span>
+              )}
+            </>
           )}
-          <span>
-            <strong>{containers.length}</strong> docker
-          </span>
-          <span className="stat-online">
-            <strong>{dockerRunning}</strong> running
-          </span>
-          <span className="stat-stopped">
-            <strong>{dockerStopped}</strong> other
-          </span>
-          <span>
-            <strong>{systemdUnits.length}</strong> systemd
-          </span>
-          <span className="stat-online">
-            <strong>{systemdRunning}</strong> active
-          </span>
+          {canViewDocker && (
+            <>
+              <span>
+                <strong>{containers.length}</strong> docker
+              </span>
+              <span className="stat-online">
+                <strong>{dockerRunning}</strong> running
+              </span>
+              <span className="stat-stopped">
+                <strong>{dockerStopped}</strong> other
+              </span>
+            </>
+          )}
+          {canViewSystemd && (
+            <>
+              <span>
+                <strong>{systemdUnits.length}</strong> systemd
+              </span>
+              <span className="stat-online">
+                <strong>{systemdRunning}</strong> active
+              </span>
+            </>
+          )}
+          {!canViewPm2 && !canViewDocker && !canViewSystemd && !canViewResources && (
+            <span>No sections available for this account.</span>
+          )}
         </div>
         <button
           type="button"
@@ -348,8 +389,12 @@ export function ManagementPage({ onHostname }: Props) {
       )}
 
       <main className="main">
-        <ResourceMonitor />
+        {canViewResources && (
+          <ResourceMonitor canReboot={permissions.reboot} onHostname={onHostname} />
+        )}
 
+        {canViewPm2 && (
+          <>
         <div className="section-label section-label-row">
           <h2>PM2 processes</h2>
           {hiddenStore.pm2.length > 0 && (
@@ -406,6 +451,7 @@ export function ManagementPage({ onHostname }: Props) {
                       busy={busyIds.has(proc.id)}
                       hidden={isHidden}
                       dragHandle={dragHandle}
+                      actions={tileActions}
                       onAction={(action) => withBusy(proc.id, () => processAction(proc.id, action))}
                       onSaveMeta={(data) => withBusy(proc.id, () => updateMeta(proc.uniqueId, data))}
                       onRename={(name) => withBusy(proc.id, () => renameProcess(proc.id, name))}
@@ -418,7 +464,11 @@ export function ManagementPage({ onHostname }: Props) {
             })}
           </div>
         )}
+          </>
+        )}
 
+        {canViewDocker && (
+          <>
         <div className="section-label section-label-row">
           <h2>Docker containers</h2>
           {hiddenStore.docker.length > 0 && (
@@ -472,6 +522,7 @@ export function ManagementPage({ onHostname }: Props) {
                       busy={busyContainers.has(container.id)}
                       hidden={isHidden}
                       dragHandle={dragHandle}
+                      actions={tileActions}
                       onAction={(action) =>
                         withDockerBusy(container.id, () => containerAction(container.id, action))
                       }
@@ -490,7 +541,11 @@ export function ManagementPage({ onHostname }: Props) {
             })}
           </div>
         )}
+          </>
+        )}
 
+        {canViewSystemd && (
+          <>
         <div className="section-label section-label-row">
           <h2>Systemd services</h2>
           <div className="section-label-actions">
@@ -503,9 +558,11 @@ export function ManagementPage({ onHostname }: Props) {
                 {showHidden.systemd ? 'Hide hidden' : `Show hidden (${hiddenStore.systemd.length})`}
               </button>
             )}
-            <button type="button" className="btn btn-start" onClick={() => setPickerOpen(true)}>
-              Add service
-            </button>
+            {permissions.edit && (
+              <button type="button" className="btn btn-start" onClick={() => setPickerOpen(true)}>
+                Add service
+              </button>
+            )}
           </div>
         </div>
 
@@ -513,8 +570,13 @@ export function ManagementPage({ onHostname }: Props) {
           <p className="empty">Loading systemd services…</p>
         ) : systemdUnits.length === 0 ? (
           <p className="empty">
-            No systemd services tracked yet. Click <strong>Add service</strong> to search system and
-            user units.
+            No systemd services tracked yet.
+            {permissions.edit ? (
+              <>
+                {' '}
+                Click <strong>Add service</strong> to search system and user units.
+              </>
+            ) : null}
           </p>
         ) : visibleSystemd.length === 0 ? (
           <p className="empty">All systemd services are hidden.</p>
@@ -552,6 +614,7 @@ export function ManagementPage({ onHostname }: Props) {
                       busy={busySystemd.has(unit.id)}
                       hidden={isHidden}
                       dragHandle={dragHandle}
+                      actions={tileActions}
                       onAction={(action) =>
                         withSystemdBusy(unit.id, () => systemdAction(unit.id, action))
                       }
@@ -568,15 +631,19 @@ export function ManagementPage({ onHostname }: Props) {
             })}
           </div>
         )}
+          </>
+        )}
       </main>
 
-      <SystemdPicker
-        open={pickerOpen}
-        onClose={() => setPickerOpen(false)}
-        onAdded={() => {
-          refreshSystemd(true)
-        }}
-      />
+      {canViewSystemd && permissions.edit && (
+        <SystemdPicker
+          open={pickerOpen}
+          onClose={() => setPickerOpen(false)}
+          onAdded={() => {
+            refreshSystemd(true)
+          }}
+        />
+      )}
     </>
   )
 }

@@ -10,10 +10,11 @@ interface Props {
   onDarkChange: (dark: boolean) => void
   hostname: string
   username: string | null
+  isAdmin?: boolean
   onLogout: () => Promise<void>
 }
 
-export function Layout({ dark, onDarkChange, hostname, username, onLogout }: Props) {
+export function Layout({ dark, onDarkChange, hostname, username, isAdmin = false, onLogout }: Props) {
   return (
     <div className="app">
       <div className="atmosphere" aria-hidden="true" />
@@ -29,12 +30,14 @@ export function Layout({ dark, onDarkChange, hostname, username, onLogout }: Pro
           <NavLink to="/" end className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}>
             Management
           </NavLink>
-          <NavLink
-            to="/settings"
-            className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}
-          >
-            Settings
-          </NavLink>
+          {isAdmin && (
+            <NavLink
+              to="/settings"
+              className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}
+            >
+              Settings
+            </NavLink>
+          )}
         </nav>
         <div className="topbar-actions">
           {username && <span className="user-chip">{username}</span>}

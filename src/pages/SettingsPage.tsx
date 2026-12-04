@@ -1,11 +1,26 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useOutletContext } from 'react-router-dom'
-import { fetchSettings, saveSettings, updateAccount } from '../api'
+import {
+  createUser,
+  deleteUser,
+  fetchSettings,
+  fetchUsers,
+  saveSettings,
+  updateAccount,
+  updateUser,
+} from '../api'
 import { useAuth } from '../auth'
 import type { LayoutOutletContext } from '../components/Layout'
 import { ThemeToggle } from '../components/ThemeToggle'
 import { DEFAULT_ACCENT, applyAccentColor, normalizeHex, readStoredAccent } from '../theme'
-import type { SshAuthMethod, SshSettings } from '../types'
+import {
+  DEFAULT_PERMISSIONS,
+  PERMISSION_LABELS,
+  type LookoutUser,
+  type SshAuthMethod,
+  type SshSettings,
+  type UserPermissions,
+} from '../types'
 
 const emptySsh: SshSettings = {
   host: '',
@@ -19,7 +34,7 @@ const emptySsh: SshSettings = {
 
 export function SettingsPage() {
   const { dark, onDarkChange } = useOutletContext<LayoutOutletContext>()
-  const { username: authUsername, setUsername: setAuthUsername } = useAuth()
+  const { username: authUsername, setSession } = useAuth()
   const [ssh, setSsh] = useState<SshSettings>(emptySsh)
   const [password, setPassword] = useState('')
   const [passphrase, setPassphrase] = useState('')
@@ -49,9 +64,28 @@ export function SettingsPage() {
   const [accountMessage, setAccountMessage] = useState<string | null>(null)
   const [accountError, setAccountError] = useState<string | null>(null)
 
+  const [users, setUsers] = useState<LookoutUser[]>([])
+  const [usersError, setUsersError] = useState<string | null>(null)
+  const [usersMessage, setUsersMessage] = useState<string | null>(null)
+  const [newUserName, setNewUserName] = useState('')
+  const [newUserPassword, setNewUserPassword] = useState('')
+  const [newUserConfirm, setNewUserConfirm] = useState('')
+  const [newUserPerms, setNewUserPerms] = useState<UserPermissions>({ ...DEFAULT_PERMISSIONS })
+  const [creatingUser, setCreatingUser] = useState(false)
+  const [editingUserId, setEditingUserId] = useState<string | null>(null)
+  const [editPerms, setEditPerms] = useState<UserPermissions>({ ...DEFAULT_PERMISSIONS })
+  const [resetPassword, setResetPassword] = useState('')
+  const [resetConfirm, setResetConfirm] = useState('')
+  const [savingUserId, setSavingUserId] = useState<string | null>(null)
+
   useEffect(() => {
     setAdminUsername(authUsername || '')
   }, [authUsername])
+
+  const refreshUsers = async () => {
+    const data = await fetchUsers()
+    setUsers(data.users)
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -70,6 +104,8 @@ export function SettingsPage() {
           )
           setError(null)
         }
+        await refreshUsers()
+        if (!cancelled) setUsersError(null)
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : 'Failed to load settings')
@@ -213,18 +249,136 @@ export function SettingsPage() {
         username: adminUsername.trim(),
         ...(newPassword ? { newPassword, confirmPassword } : {}),
       })
-      setAuthUsername(result.username)
-      setAdminUsername(result.username)
+      setSession({
+        username: result.username,
+        isAdmin: result.isAdmin,
+        permissions: result.permissions,
+      })
+      setAdminUsername(result.username || '')
       setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
       setAccountMessage('Admin account updated.')
+      await refreshUsers()
     } catch (err) {
       setAccountError(err instanceof Error ? err.message : 'Failed to update account')
     } finally {
       setSavingAccount(false)
     }
   }
+
+  const togglePerm = (
+    perms: UserPermissions,
+    key: keyof UserPermissions,
+    setter: (next: UserPermissions) => void,
+  ) => {
+    setter({ ...perms, [key]: !perms[key] })
+  }
+
+  const onCreateUser = async (e: FormEvent) => {
+    e.preventDefault()
+    setUsersError(null)
+    setUsersMessage(null)
+    if (newUserPassword !== newUserConfirm) {
+      setUsersError('Passwords do not match')
+      return
+    }
+    setCreatingUser(true)
+    try {
+      await createUser({
+        username: newUserName.trim(),
+        password: newUserPassword,
+        confirmPassword: newUserConfirm,
+        permissions: newUserPerms,
+      })
+      setNewUserName('')
+      setNewUserPassword('')
+      setNewUserConfirm('')
+      setNewUserPerms({ ...DEFAULT_PERMISSIONS })
+      setUsersMessage('Account created.')
+      await refreshUsers()
+    } catch (err) {
+      setUsersError(err instanceof Error ? err.message : 'Failed to create account')
+    } finally {
+      setCreatingUser(false)
+    }
+  }
+
+  const startEditUser = (user: LookoutUser) => {
+    setEditingUserId(user.id)
+    setEditPerms({ ...user.permissions })
+    setResetPassword('')
+    setResetConfirm('')
+    setUsersMessage(null)
+    setUsersError(null)
+  }
+
+  const onSaveUser = async (userId: string) => {
+    setUsersError(null)
+    setUsersMessage(null)
+    if (resetPassword && resetPassword !== resetConfirm) {
+      setUsersError('Passwords do not match')
+      return
+    }
+    setSavingUserId(userId)
+    try {
+      await updateUser(userId, {
+        permissions: editPerms,
+        ...(resetPassword ? { password: resetPassword, confirmPassword: resetConfirm } : {}),
+      })
+      setEditingUserId(null)
+      setResetPassword('')
+      setResetConfirm('')
+      setUsersMessage('Account updated.')
+      await refreshUsers()
+    } catch (err) {
+      setUsersError(err instanceof Error ? err.message : 'Failed to update account')
+    } finally {
+      setSavingUserId(null)
+    }
+  }
+
+  const onDeleteUser = async (user: LookoutUser) => {
+    if (!confirm(`Delete account "${user.username}"?`)) return
+    setUsersError(null)
+    setUsersMessage(null)
+    setSavingUserId(user.id)
+    try {
+      await deleteUser(user.id)
+      if (editingUserId === user.id) setEditingUserId(null)
+      setUsersMessage('Account deleted.')
+      await refreshUsers()
+    } catch (err) {
+      setUsersError(err instanceof Error ? err.message : 'Failed to delete account')
+    } finally {
+      setSavingUserId(null)
+    }
+  }
+
+  const renderPermGrid = (
+    perms: UserPermissions,
+    onToggle: (key: keyof UserPermissions) => void,
+    disabled = false,
+  ) => (
+    <div className="perm-grid">
+      {['Sections', 'Actions', 'Host'].map((group) => (
+        <div key={group} className="perm-group">
+          <p className="perm-group-label">{group}</p>
+          {PERMISSION_LABELS.filter((item) => item.group === group).map((item) => (
+            <label key={item.key} className="perm-check">
+              <input
+                type="checkbox"
+                checked={perms[item.key]}
+                disabled={disabled}
+                onChange={() => onToggle(item.key)}
+              />
+              <span>{item.label}</span>
+            </label>
+          ))}
+        </div>
+      ))}
+    </div>
+  )
 
   if (loading) {
     return (
@@ -531,6 +685,158 @@ export function SettingsPage() {
             </button>
           </div>
         </form>
+
+        {usersError && (
+          <div className="banner error" role="alert">
+            {usersError}
+            <button type="button" onClick={() => setUsersError(null)} aria-label="Dismiss">
+              ×
+            </button>
+          </div>
+        )}
+        {usersMessage && (
+          <div className="banner success" role="status">
+            {usersMessage}
+          </div>
+        )}
+
+        <section className="settings-card">
+          <div className="settings-card-head">
+            <h2>Accounts</h2>
+            <p>Create limited users and set which sections and actions they can use.</p>
+          </div>
+
+          <div className="account-list">
+            {users.map((user) => (
+              <div key={user.id} className="account-row">
+                <div className="account-row-head">
+                  <div>
+                    <strong>{user.username}</strong>
+                    <span className="account-role">{user.isAdmin ? 'admin' : 'user'}</span>
+                  </div>
+                  {!user.isAdmin && (
+                    <div className="account-row-actions">
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={savingUserId === user.id}
+                        onClick={() =>
+                          editingUserId === user.id ? setEditingUserId(null) : startEditUser(user)
+                        }
+                      >
+                        {editingUserId === user.id ? 'Cancel' : 'Edit'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        disabled={savingUserId === user.id}
+                        onClick={() => void onDeleteUser(user)}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {user.isAdmin ? (
+                  <p className="account-note">Full access. Managed in Admin account below.</p>
+                ) : editingUserId === user.id ? (
+                  <div className="account-edit">
+                    {renderPermGrid(editPerms, (key) => togglePerm(editPerms, key, setEditPerms))}
+                    <div className="settings-grid">
+                      <label className="field">
+                        Reset password
+                        <input
+                          type="password"
+                          value={resetPassword}
+                          onChange={(e) => setResetPassword(e.target.value)}
+                          minLength={8}
+                          maxLength={128}
+                          placeholder="Leave blank to keep"
+                          autoComplete="new-password"
+                        />
+                      </label>
+                      <label className="field">
+                        Confirm password
+                        <input
+                          type="password"
+                          value={resetConfirm}
+                          onChange={(e) => setResetConfirm(e.target.value)}
+                          minLength={8}
+                          maxLength={128}
+                          disabled={!resetPassword}
+                          autoComplete="new-password"
+                        />
+                      </label>
+                    </div>
+                    <div className="settings-actions">
+                      <button
+                        type="button"
+                        className="btn btn-start"
+                        disabled={savingUserId === user.id}
+                        onClick={() => void onSaveUser(user.id)}
+                      >
+                        {savingUserId === user.id ? 'Saving…' : 'Save account'}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="account-note">
+                    {PERMISSION_LABELS.filter((item) => user.permissions[item.key])
+                      .map((item) => item.label)
+                      .join(' · ') || 'No permissions'}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <form className="account-create" onSubmit={onCreateUser}>
+            <h3>Add account</h3>
+            <div className="settings-grid">
+              <label className="field">
+                Username
+                <input
+                  value={newUserName}
+                  onChange={(e) => setNewUserName(e.target.value)}
+                  minLength={3}
+                  maxLength={64}
+                  required
+                  autoComplete="off"
+                />
+              </label>
+              <label className="field">
+                Password
+                <input
+                  type="password"
+                  value={newUserPassword}
+                  onChange={(e) => setNewUserPassword(e.target.value)}
+                  minLength={8}
+                  maxLength={128}
+                  required
+                  autoComplete="new-password"
+                />
+              </label>
+              <label className="field field-wide">
+                Confirm password
+                <input
+                  type="password"
+                  value={newUserConfirm}
+                  onChange={(e) => setNewUserConfirm(e.target.value)}
+                  minLength={8}
+                  maxLength={128}
+                  required
+                  autoComplete="new-password"
+                />
+              </label>
+            </div>
+            {renderPermGrid(newUserPerms, (key) => togglePerm(newUserPerms, key, setNewUserPerms))}
+            <div className="settings-actions">
+              <button type="submit" className="btn btn-start" disabled={creatingUser}>
+                {creatingUser ? 'Creating…' : 'Create account'}
+              </button>
+            </div>
+          </form>
+        </section>
 
         {accountError && (
           <div className="banner error" role="alert">

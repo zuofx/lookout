@@ -78,7 +78,12 @@ function MeterBar({ value, tone = 'cpu' }: { value: number; tone?: string }) {
 const DETAILS_KEY = 'lookout-host-details-open'
 const LEGACY_DETAILS_KEY = 'pm2-gui-host-details-open'
 
-export function ResourceMonitor() {
+interface Props {
+  canReboot?: boolean
+  onHostname?: (hostname: string) => void
+}
+
+export function ResourceMonitor({ canReboot = false, onHostname }: Props) {
   const [stats, setStats] = useState<SystemStats | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [detailsOpen, setDetailsOpen] = useState(() => {
@@ -96,7 +101,7 @@ export function ResourceMonitor() {
   const [, bump] = useState(0)
 
   const onReboot = async () => {
-    if (rebooting) return
+    if (!canReboot || rebooting) return
     const hostname = stats?.hostname || 'this host'
     if (
       !confirm(
@@ -142,6 +147,7 @@ export function ResourceMonitor() {
           data.network.rxPerSec + data.network.txPerSec,
         )
         setStats(data)
+        if (data.hostname) onHostname?.(data.hostname)
         setError(null)
         bump((n) => n + 1)
       } catch (err) {
@@ -154,7 +160,7 @@ export function ResourceMonitor() {
       cancelled = true
       clearInterval(id)
     }
-  }, [])
+  }, [onHostname])
 
   if (error && !stats) {
     return (
@@ -214,15 +220,17 @@ export function ResourceMonitor() {
           >
             {detailsOpen ? 'Hide details ▲' : 'System details ▼'}
           </button>
-          <button
-            type="button"
-            className="btop-reboot"
-            onClick={onReboot}
-            disabled={rebooting}
-            title="Reboot the entire system"
-          >
-            {rebooting ? 'Rebooting…' : 'Reboot'}
-          </button>
+          {canReboot && (
+            <button
+              type="button"
+              className="btop-reboot"
+              onClick={onReboot}
+              disabled={rebooting}
+              title="Reboot the entire system"
+            >
+              {rebooting ? 'Rebooting…' : 'Reboot'}
+            </button>
+          )}
         </div>
       </div>
       {error && stats && <p className="btop-error btop-inline-error">{error}</p>}

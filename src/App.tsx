@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { fetchSettings } from './api'
 import { AuthProvider, useAuth } from './auth'
@@ -9,6 +9,12 @@ import { ManagementPage } from './pages/ManagementPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { SetupPage } from './pages/SetupPage'
 import { applyAccentColor, readStoredAccent } from './theme'
+
+function AdminOnly({ children }: { children: ReactNode }) {
+  const { isAdmin } = useAuth()
+  if (!isAdmin) return <Navigate to="/" replace />
+  return children
+}
 
 const THEME_KEY = 'lookout-theme'
 const LEGACY_THEME_KEY = 'pm2-gui-theme'
@@ -21,7 +27,7 @@ function readDarkPreference() {
 }
 
 function AppRoutes() {
-  const { username, logout, authenticated } = useAuth()
+  const { username, logout, authenticated, isAdmin } = useAuth()
   const [dark, setDark] = useState(readDarkPreference)
   const [hostname, setHostname] = useState('')
 
@@ -33,7 +39,7 @@ function AppRoutes() {
   }, [dark])
 
   useEffect(() => {
-    if (!authenticated) return
+    if (!authenticated || !isAdmin) return
     let cancelled = false
     ;(async () => {
       try {
@@ -48,7 +54,7 @@ function AppRoutes() {
     return () => {
       cancelled = true
     }
-  }, [authenticated])
+  }, [authenticated, isAdmin])
 
   const onHostname = useCallback((value: string) => {
     setHostname(value)
@@ -66,12 +72,20 @@ function AppRoutes() {
               onDarkChange={setDark}
               hostname={hostname}
               username={username}
+              isAdmin={isAdmin}
               onLogout={logout}
             />
           }
         >
           <Route path="/" element={<ManagementPage onHostname={onHostname} />} />
-          <Route path="/settings" element={<SettingsPage />} />
+          <Route
+            path="/settings"
+            element={
+              <AdminOnly>
+                <SettingsPage />
+              </AdminOnly>
+            }
+          />
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

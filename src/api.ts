@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   DockerListResponse,
+  LookoutUser,
   ProcessListResponse,
   SettingsUpdate,
   SystemdAvailableResponse,
@@ -8,6 +9,7 @@ import type {
   SystemdScope,
   SystemdUnit,
   SystemStats,
+  UserPermissions,
 } from './types'
 
 const BASE = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/api`
@@ -52,23 +54,30 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 
+export type AuthSession = {
+  username: string | null
+  isAdmin: boolean
+  permissions: UserPermissions
+}
+
 export function fetchAuthStatus() {
-  return request<{
-    setupRequired: boolean
-    authenticated: boolean
-    username: string | null
-  }>('/auth/status')
+  return request<
+    {
+      setupRequired: boolean
+      authenticated: boolean
+    } & AuthSession
+  >('/auth/status')
 }
 
 export function setup(username: string, password: string, confirmPassword: string) {
-  return request<{ ok: boolean; username: string }>('/auth/setup', {
+  return request<{ ok: boolean } & AuthSession>('/auth/setup', {
     method: 'POST',
     body: JSON.stringify({ username, password, confirmPassword }),
   })
 }
 
 export function login(username: string, password: string, rememberMe = false) {
-  return request<{ ok: boolean; username: string; rememberMe: boolean }>('/auth/login', {
+  return request<{ ok: boolean; rememberMe: boolean } & AuthSession>('/auth/login', {
     method: 'POST',
     body: JSON.stringify({ username, password, rememberMe: Boolean(rememberMe) }),
   })
@@ -84,9 +93,45 @@ export function updateAccount(body: {
   newPassword?: string
   confirmPassword?: string
 }) {
-  return request<{ ok: boolean; username: string }>('/auth/account', {
+  return request<{ ok: boolean } & AuthSession>('/auth/account', {
     method: 'PUT',
     body: JSON.stringify(body),
+  })
+}
+
+export function fetchUsers() {
+  return request<{ users: LookoutUser[] }>('/users')
+}
+
+export function createUser(body: {
+  username: string
+  password: string
+  confirmPassword: string
+  permissions: UserPermissions
+}) {
+  return request<{ ok: boolean; user: LookoutUser }>('/users', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function updateUser(
+  id: string,
+  body: {
+    permissions?: UserPermissions
+    password?: string
+    confirmPassword?: string
+  },
+) {
+  return request<{ ok: boolean; user: LookoutUser }>(`/users/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  })
+}
+
+export function deleteUser(id: string) {
+  return request<{ ok: boolean }>(`/users/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
   })
 }
 

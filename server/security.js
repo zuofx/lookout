@@ -18,6 +18,48 @@ export const COOKIE_NAME = 'lookout.sid'
 export const SESSION_TTL_MS = SESSION_TTL_REMEMBER_MS
 export { SESSION_TTL_REMEMBER_MS, SESSION_TTL_SHORT_MS }
 
+export const PERMISSION_KEYS = [
+  'viewPm2',
+  'viewDocker',
+  'viewSystemd',
+  'viewResources',
+  'start',
+  'stop',
+  'restart',
+  'edit',
+  'delete',
+  'reboot',
+]
+
+export function fullPermissions() {
+  return Object.fromEntries(PERMISSION_KEYS.map((key) => [key, true]))
+}
+
+export function defaultPermissions() {
+  return {
+    viewPm2: true,
+    viewDocker: true,
+    viewSystemd: true,
+    viewResources: true,
+    start: true,
+    stop: true,
+    restart: true,
+    edit: true,
+    delete: false,
+    reboot: false,
+  }
+}
+
+export function normalizePermissions(raw) {
+  const base = defaultPermissions()
+  if (!raw || typeof raw !== 'object') return base
+  const next = { ...base }
+  for (const key of PERMISSION_KEYS) {
+    if (typeof raw[key] === 'boolean') next[key] = raw[key]
+  }
+  return next
+}
+
 export function sessionTtlMs(rememberMe) {
   return rememberMe ? SESSION_TTL_REMEMBER_MS : SESSION_TTL_SHORT_MS
 }
@@ -109,9 +151,60 @@ function writeRestricted(filePath, data) {
   }
 }
 
+function isLegacyAuth(auth) {
+  return Boolean(
+    auth &&
+      !Array.isArray(auth.users) &&
+      auth.username &&
+      auth.passwordHash &&
+      auth.wrappedDataKey &&
+      auth.keySalt,
+  )
+}
+
+function isV2Auth(auth) {
+  return Boolean(auth && auth.version === 2 && Array.isArray(auth.users))
+}
+
+export function migrateAuth(auth) {
+  if (!auth) return null
+  if (isV2Auth(auth)) {
+    return {
+      version: 2,
+      users: auth.users.map((user) => ({
+        ...user,
+        permissions: normalizePermissions(user.permissions),
+      })),
+    }
+  }
+  if (!isLegacyAuth(auth)) return null
+  return {
+    version: 2,
+    users: [
+      {
+        id: randomToken(16),
+        username: auth.username,
+        passwordHash: auth.passwordHash,
+        keySalt: auth.keySalt,
+        wrappedDataKey: auth.wrappedDataKey,
+        role: 'admin',
+        permissions: fullPermissions(),
+        createdAt: auth.createdAt || new Date().toISOString(),
+        updatedAt: auth.updatedAt,
+      },
+    ],
+  }
+}
+
 export function readAuth() {
   try {
-    return JSON.parse(fs.readFileSync(AUTH_PATH, 'utf8'))
+    const raw = JSON.parse(fs.readFileSync(AUTH_PATH, 'utf8'))
+    const migrated = migrateAuth(raw)
+    if (!migrated) return null
+    if (!isV2Auth(raw)) {
+      writeAuth(migrated)
+    }
+    return migrated
   } catch {
     return null
   }
@@ -123,7 +216,67 @@ export function writeAuth(auth) {
 
 export function isSetupComplete() {
   const auth = readAuth()
-  return Boolean(auth?.username && auth?.passwordHash && auth?.wrappedDataKey && auth?.keySalt)
+  if (!auth?.users?.length) return false
+  return auth.users.some(
+    (user) =>
+      user?.role === 'admin' &&
+      user?.username &&
+      user?.passwordHash &&
+      user?.wrappedDataKey &&
+      user?.keySalt,
+  )
+}
+
+export function listUsers() {
+  return readAuth()?.users || []
+}
+
+export function findUserByUsername(username) {
+  const key = String(username || '')
+    .trim()
+    .toLowerCase()
+  if (!key) return null
+  return listUsers().find((user) => String(user.username || '').toLowerCase() === key) || null
+}
+
+export function findUserById(id) {
+  const key = String(id || '')
+  if (!key) return null
+  return listUsers().find((user) => user.id === key) || null
+}
+
+export function isAdminUser(user) {
+  return Boolean(user && user.role === 'admin')
+}
+
+export function effectivePermissions(user) {
+  if (!user) return defaultPermissions()
+  if (isAdminUser(user)) return fullPermissions()
+  return normalizePermissions(user.permissions)
+}
+
+export function publicUser(user) {
+  if (!user) return null
+  return {
+    id: user.id,
+    username: user.username,
+    role: user.role === 'admin' ? 'admin' : 'user',
+    isAdmin: isAdminUser(user),
+    permissions: effectivePermissions(user),
+    createdAt: user.createdAt || null,
+    updatedAt: user.updatedAt || null,
+  }
+}
+
+export function authSessionPayload(user) {
+  if (!user) {
+    return { username: null, isAdmin: false, permissions: defaultPermissions() }
+  }
+  return {
+    username: user.username,
+    isAdmin: isAdminUser(user),
+    permissions: effectivePermissions(user),
+  }
 }
 
 function readSessionsFile() {
@@ -141,7 +294,7 @@ function writeSessionsFile(sessions) {
 /** dataKey buffers live only in process memory */
 const sessionDataKeys = new Map()
 
-export function createSession(username, dataKey, { rememberMe = false } = {}) {
+export function createSession(user, dataKey, { rememberMe = false } = {}) {
   const token = randomToken(32)
   const id = hashToken(token)
   const sessions = readSessionsFile()
@@ -154,7 +307,8 @@ export function createSession(username, dataKey, { rememberMe = false } = {}) {
     }
   }
   sessions[id] = {
-    username,
+    userId: user.id,
+    username: user.username,
     rememberMe: Boolean(rememberMe),
     createdAt: now,
     expiresAt: now + ttlMs,
@@ -182,7 +336,12 @@ export function getSession(token) {
     writeSessionsFile(sessions)
     return null
   }
-  return { id, username: session.username, dataKey }
+  return {
+    id,
+    userId: session.userId || null,
+    username: session.username,
+    dataKey,
+  }
 }
 
 export function destroySession(token) {
@@ -194,12 +353,30 @@ export function destroySession(token) {
   sessionDataKeys.delete(id)
 }
 
-export function updateSessionUsername(token, username) {
+export function destroySessionsForUser(userId, username) {
+  const sessions = readSessionsFile()
+  let changed = false
+  for (const [key, session] of Object.entries(sessions)) {
+    const matchId = userId && session.userId === userId
+    const matchName =
+      username &&
+      String(session.username || '').toLowerCase() === String(username).toLowerCase()
+    if (matchId || matchName) {
+      delete sessions[key]
+      sessionDataKeys.delete(key)
+      changed = true
+    }
+  }
+  if (changed) writeSessionsFile(sessions)
+}
+
+export function updateSessionUsername(token, username, userId) {
   if (!token) return
   const id = hashToken(token)
   const sessions = readSessionsFile()
   if (!sessions[id]) return
   sessions[id].username = username
+  if (userId) sessions[id].userId = userId
   writeSessionsFile(sessions)
 }
 

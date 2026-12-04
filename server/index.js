@@ -9,16 +9,27 @@ import path from 'path'
 import { fileURLToPath } from 'url'
 import {
   COOKIE_NAME,
+  authSessionPayload,
   clearSessionCookie,
   createSession,
   decryptSecret,
+  defaultPermissions,
   deriveKeyEncryptionKey,
   destroySession,
+  destroySessionsForUser,
   encryptSecret,
+  effectivePermissions,
+  findUserById,
+  findUserByUsername,
+  fullPermissions,
   generateDataKey,
   getSession,
   hashPassword,
+  isAdminUser,
   isSetupComplete,
+  listUsers,
+  normalizePermissions,
+  publicUser,
   randomToken,
   readAuth,
   secretPresent,
@@ -519,6 +530,15 @@ const PUBLIC_API = new Set([
   'POST /api/auth/logout',
 ])
 
+function resolveSessionUser(session) {
+  if (!session) return null
+  if (session.userId) {
+    const byId = findUserById(session.userId)
+    if (byId) return byId
+  }
+  return findUserByUsername(session.username)
+}
+
 function requireAuth(req, res, next) {
   if (!isSetupComplete()) {
     return res.status(503).json({ error: 'Setup required', setupRequired: true })
@@ -528,9 +548,45 @@ function requireAuth(req, res, next) {
   if (!session) {
     return res.status(401).json({ error: 'Unauthorized', authRequired: true })
   }
+  const user = resolveSessionUser(session)
+  if (!user) {
+    destroySession(token)
+    clearSessionCookie(res, req)
+    return res.status(401).json({ error: 'Unauthorized', authRequired: true })
+  }
   req.session = session
   req.sessionToken = token
+  req.user = user
   next()
+}
+
+function requireAdmin(req, res, next) {
+  if (!isAdminUser(req.user)) {
+    return res.status(403).json({ error: 'Admin access required' })
+  }
+  return next()
+}
+
+function requirePermission(...keys) {
+  return (req, res, next) => {
+    const perms = effectivePermissions(req.user)
+    for (const key of keys) {
+      if (!perms[key]) {
+        return res.status(403).json({ error: 'Forbidden', permissionRequired: key })
+      }
+    }
+    return next()
+  }
+}
+
+function actionPermission(action) {
+  if (action === 'start') return 'start'
+  if (action === 'stop') return 'stop'
+  if (action === 'restart' || action === 'reload' || action === 'pause' || action === 'unpause') {
+    return 'restart'
+  }
+  if (action === 'delete' || action === 'remove') return 'delete'
+  return null
 }
 
 function sendError(res, status, err, fallback) {
@@ -569,14 +625,32 @@ if (fs.existsSync(distPath)) {
 app.get('/api/auth/status', (req, res) => {
   const setupRequired = !isSetupComplete()
   if (setupRequired) {
-    return res.json({ setupRequired: true, authenticated: false, username: null })
+    return res.json({
+      setupRequired: true,
+      authenticated: false,
+      username: null,
+      isAdmin: false,
+      permissions: defaultPermissions(),
+    })
   }
   const token = req.cookies?.[COOKIE_NAME]
   const session = getSession(token)
+  const user = session ? resolveSessionUser(session) : null
+  if (session && !user) {
+    destroySession(token)
+    clearSessionCookie(res, req)
+    return res.json({
+      setupRequired: false,
+      authenticated: false,
+      username: null,
+      isAdmin: false,
+      permissions: defaultPermissions(),
+    })
+  }
   res.json({
     setupRequired: false,
-    authenticated: Boolean(session),
-    username: session?.username || null,
+    authenticated: Boolean(user),
+    ...authSessionPayload(user),
   })
 })
 
@@ -593,24 +667,31 @@ app.post('/api/auth/setup', authLimiter, async (req, res) => {
     return res.status(400).json({ error: validationError })
   }
 
-  const user = username.trim()
+  const name = username.trim()
   const passwordHash = await hashPassword(password)
   const keySalt = randomToken(16)
   const dataKey = generateDataKey()
   const kek = deriveKeyEncryptionKey(password, keySalt)
   const wrappedDataKey = wrapDataKey(dataKey, kek)
-
-  writeAuth({
-    username: user,
+  const adminUser = {
+    id: randomToken(16),
+    username: name,
     passwordHash,
     keySalt,
     wrappedDataKey,
+    role: 'admin',
+    permissions: fullPermissions(),
     createdAt: new Date().toISOString(),
+  }
+
+  writeAuth({
+    version: 2,
+    users: [adminUser],
   })
 
-  const token = createSession(user, dataKey, { rememberMe: true })
+  const token = createSession(adminUser, dataKey, { rememberMe: true })
   setSessionCookie(res, token, req, { rememberMe: true })
-  res.json({ ok: true, username: user })
+  res.json({ ok: true, ...authSessionPayload(adminUser) })
 })
 
 app.post('/api/auth/login', loginLimiter, async (req, res) => {
@@ -622,12 +703,12 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
     return res.status(400).json({ error: 'Invalid credentials' })
   }
   const persist = Boolean(rememberMe)
-  const user = username.trim()
+  const name = username.trim()
   const trusted = isTrustedSource(req)
 
   // Trusted sources skip the per-account lockout (still bounded by loginLimiter).
   if (!trusted) {
-    const lock = loginLockState(user)
+    const lock = loginLockState(name)
     if (lock.locked) {
       res.setHeader('Retry-After', String(lock.retryAfter))
       return res
@@ -636,29 +717,29 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
     }
   }
 
-  const auth = readAuth()
-  const userOk = auth && user === auth.username
-  const passOk = auth ? await verifyPassword(password, auth.passwordHash) : false
+  const account = findUserByUsername(name)
+  const passOk = account ? await verifyPassword(password, account.passwordHash) : false
 
   // Constant-ish failure message; still verify even on bad username when possible
-  if (!userOk || !passOk) {
-    if (!userOk && auth) {
-      await verifyPassword(password, auth.passwordHash)
+  if (!account || !passOk) {
+    if (!account) {
+      const anyUser = listUsers()[0]
+      if (anyUser?.passwordHash) await verifyPassword(password, anyUser.passwordHash)
     }
-    if (!trusted) recordLoginFailure(user)
+    if (!trusted) recordLoginFailure(name)
     return res.status(401).json({ error: 'Invalid username or password' })
   }
 
   try {
-    const kek = deriveKeyEncryptionKey(password, auth.keySalt)
-    const dataKey = unwrapDataKey(auth.wrappedDataKey, kek)
-    const token = createSession(auth.username, dataKey, { rememberMe: persist })
+    const kek = deriveKeyEncryptionKey(password, account.keySalt)
+    const dataKey = unwrapDataKey(account.wrappedDataKey, kek)
+    const token = createSession(account, dataKey, { rememberMe: persist })
     setSessionCookie(res, token, req, { rememberMe: persist })
-    clearLoginFailures(user)
+    clearLoginFailures(name)
     addTrustedSource(req)
-    res.json({ ok: true, username: auth.username, rememberMe: persist })
+    res.json({ ok: true, rememberMe: persist, ...authSessionPayload(account) })
   } catch {
-    if (!trusted) recordLoginFailure(user)
+    if (!trusted) recordLoginFailure(name)
     return res.status(401).json({ error: 'Invalid username or password' })
   }
 })
@@ -671,10 +752,10 @@ app.post('/api/auth/logout', (req, res) => {
 })
 
 app.get('/api/auth/me', requireAuth, (req, res) => {
-  res.json({ username: req.session.username })
+  res.json(authSessionPayload(req.user))
 })
 
-app.put('/api/auth/account', requireAuth, authLimiter, async (req, res) => {
+app.put('/api/auth/account', requireAuth, requireAdmin, authLimiter, async (req, res) => {
   const auth = readAuth()
   if (!auth) {
     return res.status(503).json({ error: 'Setup required', setupRequired: true })
@@ -691,21 +772,31 @@ app.put('/api/auth/account', requireAuth, authLimiter, async (req, res) => {
     return res.status(400).json({ error: 'Current password is required' })
   }
 
-  const passOk = await verifyPassword(currentPassword, auth.passwordHash)
+  const admin = req.user
+  const passOk = await verifyPassword(currentPassword, admin.passwordHash)
   if (!passOk) {
     return res.status(401).json({ error: 'Current password is incorrect' })
   }
 
-  const next = { ...auth }
+  const users = auth.users.map((user) => ({ ...user }))
+  const idx = users.findIndex((user) => user.id === admin.id)
+  if (idx < 0) {
+    return res.status(404).json({ error: 'Admin account not found' })
+  }
+
+  const nextUser = { ...users[idx] }
   let usernameChanged = false
   let passwordChanged = false
 
   if (username !== undefined) {
     const usernameError = validateUsername(username)
     if (usernameError) return res.status(400).json({ error: usernameError })
-    const nextUser = username.trim()
-    if (nextUser !== auth.username) {
-      next.username = nextUser
+    const nextName = username.trim()
+    if (nextName.toLowerCase() !== String(nextUser.username).toLowerCase()) {
+      if (findUserByUsername(nextName) && findUserByUsername(nextName).id !== nextUser.id) {
+        return res.status(409).json({ error: 'Username already taken' })
+      }
+      nextUser.username = nextName
       usernameChanged = true
     }
   }
@@ -717,11 +808,11 @@ app.put('/api/auth/account', requireAuth, authLimiter, async (req, res) => {
     const passwordError = validatePassword(newPassword)
     if (passwordError) return res.status(400).json({ error: passwordError })
 
-    next.passwordHash = await hashPassword(newPassword)
+    nextUser.passwordHash = await hashPassword(newPassword)
     const keySalt = randomToken(16)
     const kek = deriveKeyEncryptionKey(newPassword, keySalt)
-    next.keySalt = keySalt
-    next.wrappedDataKey = wrapDataKey(req.session.dataKey, kek)
+    nextUser.keySalt = keySalt
+    nextUser.wrappedDataKey = wrapDataKey(req.session.dataKey, kek)
     passwordChanged = true
   }
 
@@ -729,18 +820,140 @@ app.put('/api/auth/account', requireAuth, authLimiter, async (req, res) => {
     return res.status(400).json({ error: 'No changes to save' })
   }
 
-  next.updatedAt = new Date().toISOString()
-  writeAuth(next)
+  nextUser.updatedAt = new Date().toISOString()
+  users[idx] = nextUser
+  writeAuth({ version: 2, users })
 
   if (usernameChanged) {
-    updateSessionUsername(req.sessionToken, next.username)
-    req.session.username = next.username
+    updateSessionUsername(req.sessionToken, nextUser.username, nextUser.id)
+    req.session.username = nextUser.username
+    req.session.userId = nextUser.id
+    req.user = nextUser
   }
 
-  res.json({ ok: true, username: next.username })
+  res.json({ ok: true, ...authSessionPayload(nextUser) })
 })
 
-app.get('/api/system', requireAuth, (_req, res) => {
+app.get('/api/users', requireAuth, requireAdmin, (_req, res) => {
+  res.json({ users: listUsers().map(publicUser) })
+})
+
+app.post('/api/users', requireAuth, requireAdmin, authLimiter, async (req, res) => {
+  const auth = readAuth()
+  if (!auth) {
+    return res.status(503).json({ error: 'Setup required', setupRequired: true })
+  }
+
+  const { username, password, confirmPassword, permissions } = req.body || {}
+  if (password !== confirmPassword) {
+    return res.status(400).json({ error: 'Passwords do not match' })
+  }
+  const validationError = validateCredentials(username, password)
+  if (validationError) {
+    return res.status(400).json({ error: validationError })
+  }
+
+  const name = username.trim()
+  if (findUserByUsername(name)) {
+    return res.status(409).json({ error: 'Username already taken' })
+  }
+
+  const passwordHash = await hashPassword(password)
+  const keySalt = randomToken(16)
+  const kek = deriveKeyEncryptionKey(password, keySalt)
+  const wrappedDataKey = wrapDataKey(req.session.dataKey, kek)
+  const user = {
+    id: randomToken(16),
+    username: name,
+    passwordHash,
+    keySalt,
+    wrappedDataKey,
+    role: 'user',
+    permissions: normalizePermissions(permissions),
+    createdAt: new Date().toISOString(),
+  }
+
+  writeAuth({ version: 2, users: [...auth.users, user] })
+  res.status(201).json({ ok: true, user: publicUser(user) })
+})
+
+app.patch('/api/users/:id', requireAuth, requireAdmin, authLimiter, async (req, res) => {
+  const auth = readAuth()
+  if (!auth) {
+    return res.status(503).json({ error: 'Setup required', setupRequired: true })
+  }
+
+  const idx = auth.users.findIndex((user) => user.id === req.params.id)
+  if (idx < 0) {
+    return res.status(404).json({ error: 'User not found' })
+  }
+
+  const target = { ...auth.users[idx] }
+  if (isAdminUser(target)) {
+    return res.status(400).json({ error: 'Cannot modify the admin account here' })
+  }
+
+  const { permissions, password, confirmPassword } = req.body || {}
+  let changed = false
+
+  if (permissions !== undefined) {
+    target.permissions = normalizePermissions(permissions)
+    changed = true
+  }
+
+  if (password !== undefined && password !== '') {
+    if (password !== confirmPassword) {
+      return res.status(400).json({ error: 'Passwords do not match' })
+    }
+    const passwordError = validatePassword(password)
+    if (passwordError) return res.status(400).json({ error: passwordError })
+
+    target.passwordHash = await hashPassword(password)
+    const keySalt = randomToken(16)
+    const kek = deriveKeyEncryptionKey(password, keySalt)
+    target.keySalt = keySalt
+    target.wrappedDataKey = wrapDataKey(req.session.dataKey, kek)
+    destroySessionsForUser(target.id, target.username)
+    changed = true
+  }
+
+  if (!changed) {
+    return res.status(400).json({ error: 'No changes to save' })
+  }
+
+  target.updatedAt = new Date().toISOString()
+  const users = [...auth.users]
+  users[idx] = target
+  writeAuth({ version: 2, users })
+  res.json({ ok: true, user: publicUser(target) })
+})
+
+app.delete('/api/users/:id', requireAuth, requireAdmin, (req, res) => {
+  const auth = readAuth()
+  if (!auth) {
+    return res.status(503).json({ error: 'Setup required', setupRequired: true })
+  }
+
+  const target = auth.users.find((user) => user.id === req.params.id)
+  if (!target) {
+    return res.status(404).json({ error: 'User not found' })
+  }
+  if (isAdminUser(target)) {
+    return res.status(400).json({ error: 'Cannot delete the admin account' })
+  }
+  if (target.id === req.user.id) {
+    return res.status(400).json({ error: 'Cannot delete your own account' })
+  }
+
+  destroySessionsForUser(target.id, target.username)
+  writeAuth({
+    version: 2,
+    users: auth.users.filter((user) => user.id !== target.id),
+  })
+  res.json({ ok: true })
+})
+
+app.get('/api/system', requireAuth, requirePermission('viewResources'), (_req, res) => {
   try {
     res.json(getSystemStats())
   } catch (err) {
@@ -748,19 +961,25 @@ app.get('/api/system', requireAuth, (_req, res) => {
   }
 })
 
-app.post('/api/system/reboot', requireAuth, authLimiter, async (req, res) => {
-  if (req.body?.confirm !== true) {
-    return res.status(400).json({ error: 'Confirmation required' })
-  }
-  try {
-    await rebootSystem()
-    res.json({ ok: true })
-  } catch (err) {
-    sendError(res, 500, err, 'Failed to reboot system')
-  }
-})
+app.post(
+  '/api/system/reboot',
+  requireAuth,
+  requirePermission('reboot'),
+  authLimiter,
+  async (req, res) => {
+    if (req.body?.confirm !== true) {
+      return res.status(400).json({ error: 'Confirmation required' })
+    }
+    try {
+      await rebootSystem()
+      res.json({ ok: true })
+    } catch (err) {
+      sendError(res, 500, err, 'Failed to reboot system')
+    }
+  },
+)
 
-app.get('/api/docker', requireAuth, async (_req, res) => {
+app.get('/api/docker', requireAuth, requirePermission('viewDocker'), async (_req, res) => {
   try {
     const containers = await listContainers()
     res.json({ containers })
@@ -770,7 +989,11 @@ app.get('/api/docker', requireAuth, async (_req, res) => {
 })
 
 // Specific /rename must be registered before /:action or "rename" is treated as an action.
-app.post('/api/docker/:id/rename', requireAuth, async (req, res) => {
+app.post(
+  '/api/docker/:id/rename',
+  requireAuth,
+  requirePermission('viewDocker', 'edit'),
+  async (req, res) => {
   const { id } = req.params
   const { name } = req.body || {}
   try {
@@ -782,20 +1005,32 @@ app.post('/api/docker/:id/rename', requireAuth, async (req, res) => {
   }
 })
 
-app.patch('/api/docker/:id/meta', requireAuth, (req, res) => {
-  const { id } = req.params
-  const { description, displayName, name } = req.body || {}
-  try {
-    const meta = updateContainerMeta(id, { description, displayName, name })
-    res.json({ ok: true, meta })
-  } catch (err) {
-    const status = /Invalid|required|too long/i.test(err.message) ? 400 : 500
-    sendError(res, status, err, 'Failed to update container metadata')
-  }
-})
+app.patch(
+  '/api/docker/:id/meta',
+  requireAuth,
+  requirePermission('viewDocker', 'edit'),
+  (req, res) => {
+    const { id } = req.params
+    const { description, displayName, name } = req.body || {}
+    try {
+      const meta = updateContainerMeta(id, { description, displayName, name })
+      res.json({ ok: true, meta })
+    } catch (err) {
+      const status = /Invalid|required|too long/i.test(err.message) ? 400 : 500
+      sendError(res, status, err, 'Failed to update container metadata')
+    }
+  },
+)
 
-app.post('/api/docker/:id/:action', requireAuth, async (req, res) => {
+app.post('/api/docker/:id/:action', requireAuth, requirePermission('viewDocker'), async (req, res) => {
   const { id, action } = req.params
+  const perm = actionPermission(action)
+  if (!perm) {
+    return res.status(400).json({ error: `Unknown action: ${action}` })
+  }
+  if (!effectivePermissions(req.user)[perm]) {
+    return res.status(403).json({ error: 'Forbidden', permissionRequired: perm })
+  }
   try {
     await containerAction(id, action)
     res.json({ ok: true })
@@ -805,7 +1040,7 @@ app.post('/api/docker/:id/:action', requireAuth, async (req, res) => {
   }
 })
 
-app.get('/api/systemd', requireAuth, async (_req, res) => {
+app.get('/api/systemd', requireAuth, requirePermission('viewSystemd'), async (_req, res) => {
   try {
     const units = await listWatchedUnits(unitSuffixesFromSettings())
     res.json({ units })
@@ -814,17 +1049,22 @@ app.get('/api/systemd', requireAuth, async (_req, res) => {
   }
 })
 
-app.get('/api/systemd/available', requireAuth, async (req, res) => {
-  try {
-    const q = String(req.query.q || '').slice(0, 120)
-    const units = await listAvailableUnits(q, unitSuffixesFromSettings())
-    res.json({ units })
-  } catch (err) {
-    sendError(res, 500, err, 'Failed to search systemd units')
-  }
-})
+app.get(
+  '/api/systemd/available',
+  requireAuth,
+  requirePermission('viewSystemd', 'edit'),
+  async (req, res) => {
+    try {
+      const q = String(req.query.q || '').slice(0, 120)
+      const units = await listAvailableUnits(q, unitSuffixesFromSettings())
+      res.json({ units })
+    } catch (err) {
+      sendError(res, 500, err, 'Failed to search systemd units')
+    }
+  },
+)
 
-app.post('/api/systemd', requireAuth, async (req, res) => {
+app.post('/api/systemd', requireAuth, requirePermission('viewSystemd', 'edit'), async (req, res) => {
   try {
     const suffixes = unitSuffixesFromSettings()
     const entry = addWatchedUnit(req.body || {}, suffixes)
@@ -836,38 +1076,60 @@ app.post('/api/systemd', requireAuth, async (req, res) => {
   }
 })
 
-app.delete('/api/systemd/:id', requireAuth, (req, res) => {
-  try {
-    removeWatchedUnit(req.params.id)
-    res.json({ ok: true })
-  } catch (err) {
-    const status = /not found/i.test(err.message) ? 404 : 400
-    sendError(res, status, err, 'Failed to remove unit')
-  }
-})
+app.delete(
+  '/api/systemd/:id',
+  requireAuth,
+  requirePermission('viewSystemd', 'delete'),
+  (req, res) => {
+    try {
+      removeWatchedUnit(req.params.id)
+      res.json({ ok: true })
+    } catch (err) {
+      const status = /not found/i.test(err.message) ? 404 : 400
+      sendError(res, status, err, 'Failed to remove unit')
+    }
+  },
+)
 
-app.patch('/api/systemd/:id/meta', requireAuth, (req, res) => {
-  try {
-    const { displayName, description } = req.body || {}
-    const meta = updateWatchedMeta(req.params.id, { displayName, description })
-    res.json({ ok: true, meta })
-  } catch (err) {
-    const status = /not found/i.test(err.message) ? 404 : 400
-    sendError(res, status, err, 'Failed to update unit metadata')
-  }
-})
+app.patch(
+  '/api/systemd/:id/meta',
+  requireAuth,
+  requirePermission('viewSystemd', 'edit'),
+  (req, res) => {
+    try {
+      const { displayName, description } = req.body || {}
+      const meta = updateWatchedMeta(req.params.id, { displayName, description })
+      res.json({ ok: true, meta })
+    } catch (err) {
+      const status = /not found/i.test(err.message) ? 404 : 400
+      sendError(res, status, err, 'Failed to update unit metadata')
+    }
+  },
+)
 
-app.post('/api/systemd/:id/:action', requireAuth, async (req, res) => {
-  try {
-    await unitAction(req.params.id, req.params.action)
-    res.json({ ok: true })
-  } catch (err) {
-    const status = /Invalid|Unknown|not found/i.test(err.message) ? 400 : 500
-    sendError(res, status, err, 'Systemd action failed')
-  }
-})
+app.post(
+  '/api/systemd/:id/:action',
+  requireAuth,
+  requirePermission('viewSystemd'),
+  async (req, res) => {
+    const perm = actionPermission(req.params.action)
+    if (!perm) {
+      return res.status(400).json({ error: `Unknown action: ${req.params.action}` })
+    }
+    if (!effectivePermissions(req.user)[perm]) {
+      return res.status(403).json({ error: 'Forbidden', permissionRequired: perm })
+    }
+    try {
+      await unitAction(req.params.id, req.params.action)
+      res.json({ ok: true })
+    } catch (err) {
+      const status = /Invalid|Unknown|not found/i.test(err.message) ? 400 : 500
+      sendError(res, status, err, 'Systemd action failed')
+    }
+  },
+)
 
-app.get('/api/processes', requireAuth, async (_req, res) => {
+app.get('/api/processes', requireAuth, requirePermission('viewPm2'), async (_req, res) => {
   try {
     await connectPm2()
     const list = await pm2List()
@@ -885,7 +1147,11 @@ app.get('/api/processes', requireAuth, async (_req, res) => {
 })
 
 // Specific /rename must be registered before /:action or "rename" is treated as an action.
-app.post('/api/processes/:id/rename', requireAuth, async (req, res) => {
+app.post(
+  '/api/processes/:id/rename',
+  requireAuth,
+  requirePermission('viewPm2', 'edit'),
+  async (req, res) => {
   let target
   let newName
   try {
@@ -965,75 +1231,90 @@ app.post('/api/processes/:id/rename', requireAuth, async (req, res) => {
   }
 })
 
-app.post('/api/processes/:id/:action', requireAuth, async (req, res) => {
-  const action = req.params.action
-  const allowed = {
-    start: pm2.restart.bind(pm2),
-    stop: pm2.stop.bind(pm2),
-    restart: pm2.restart.bind(pm2),
-    reload: pm2.reload.bind(pm2),
-    delete: pm2.delete.bind(pm2),
-  }
+app.post(
+  '/api/processes/:id/:action',
+  requireAuth,
+  requirePermission('viewPm2'),
+  async (req, res) => {
+    const action = req.params.action
+    const allowed = {
+      start: pm2.restart.bind(pm2),
+      stop: pm2.stop.bind(pm2),
+      restart: pm2.restart.bind(pm2),
+      reload: pm2.reload.bind(pm2),
+      delete: pm2.delete.bind(pm2),
+    }
 
-  if (!allowed[action]) {
-    return res.status(400).json({ error: `Unknown action: ${action}` })
-  }
+    if (!allowed[action]) {
+      return res.status(400).json({ error: `Unknown action: ${action}` })
+    }
 
-  let target
-  try {
-    target = assertPm2Target(req.params.id)
-  } catch (err) {
-    return sendError(res, 400, err, 'Invalid process id')
-  }
+    const perm = actionPermission(action)
+    if (!perm || !effectivePermissions(req.user)[perm]) {
+      return res.status(403).json({ error: 'Forbidden', permissionRequired: perm || action })
+    }
 
-  try {
-    await connectPm2()
-    await pm2Action(allowed[action], target)
-    if (action === 'delete') {
-      const meta = readMeta()
-      const idKey = String(target)
-      for (const key of Object.keys(meta)) {
-        if (meta[key]?.name === idKey || key === idKey) {
-          delete meta[key]
+    let target
+    try {
+      target = assertPm2Target(req.params.id)
+    } catch (err) {
+      return sendError(res, 400, err, 'Invalid process id')
+    }
+
+    try {
+      await connectPm2()
+      await pm2Action(allowed[action], target)
+      if (action === 'delete') {
+        const meta = readMeta()
+        const idKey = String(target)
+        for (const key of Object.keys(meta)) {
+          if (meta[key]?.name === idKey || key === idKey) {
+            delete meta[key]
+          }
         }
+        writeMeta(meta)
       }
+      res.json({ ok: true })
+    } catch (err) {
+      sendError(res, 500, err, 'Process action failed')
+    } finally {
+      pm2.disconnect()
+    }
+  },
+)
+
+app.patch(
+  '/api/processes/:uniqueId/meta',
+  requireAuth,
+  requirePermission('viewPm2', 'edit'),
+  (req, res) => {
+    try {
+      const uniqueId = assertPm2MetaKey(req.params.uniqueId)
+      const { description, displayName, name } = req.body || {}
+      const meta = readMeta()
+      meta[uniqueId] = {
+        ...(meta[uniqueId] || {}),
+      }
+      if (description !== undefined) {
+        meta[uniqueId].description = assertMetaString(description, 'description', { max: 500 })
+      }
+      if (displayName !== undefined) {
+        meta[uniqueId].displayName = assertMetaString(displayName, 'displayName', { max: 120 })
+      }
+      if (name !== undefined) meta[uniqueId].name = assertPm2Name(name)
       writeMeta(meta)
+      res.json({ ok: true, meta: meta[uniqueId] })
+    } catch (err) {
+      sendError(res, 400, err, 'Failed to update process metadata')
     }
-    res.json({ ok: true })
-  } catch (err) {
-    sendError(res, 500, err, 'Process action failed')
-  } finally {
-    pm2.disconnect()
-  }
-})
+  },
+)
 
-app.patch('/api/processes/:uniqueId/meta', requireAuth, (req, res) => {
-  try {
-    const uniqueId = assertPm2MetaKey(req.params.uniqueId)
-    const { description, displayName, name } = req.body || {}
-    const meta = readMeta()
-    meta[uniqueId] = {
-      ...(meta[uniqueId] || {}),
-    }
-    if (description !== undefined) {
-      meta[uniqueId].description = assertMetaString(description, 'description', { max: 500 })
-    }
-    if (displayName !== undefined) {
-      meta[uniqueId].displayName = assertMetaString(displayName, 'displayName', { max: 120 })
-    }
-    if (name !== undefined) meta[uniqueId].name = assertPm2Name(name)
-    writeMeta(meta)
-    res.json({ ok: true, meta: meta[uniqueId] })
-  } catch (err) {
-    sendError(res, 400, err, 'Failed to update process metadata')
-  }
-})
-
-app.get('/api/settings', requireAuth, (_req, res) => {
+app.get('/api/settings', requireAuth, requireAdmin, (_req, res) => {
   res.json(publicSettings(readSettings()))
 })
 
-app.put('/api/settings', requireAuth, (req, res) => {
+app.put('/api/settings', requireAuth, requireAdmin, (req, res) => {
   try {
     const current = readSettings()
     const body = req.body || {}

@@ -1,11 +1,20 @@
 import { useState, type ReactNode } from 'react'
 import type { DockerContainer } from '../types'
 
+interface TileActions {
+  start?: boolean
+  stop?: boolean
+  restart?: boolean
+  edit?: boolean
+  delete?: boolean
+}
+
 interface Props {
   container: DockerContainer
   busy: boolean
   hidden?: boolean
   dragHandle?: ReactNode
+  actions?: TileActions
   onAction: (action: 'start' | 'stop' | 'restart' | 'pause' | 'unpause' | 'remove') => void
   onSaveMeta: (data: { displayName: string; description: string }) => Promise<void>
   onRename: (name: string) => Promise<void>
@@ -22,12 +31,18 @@ export function DockerTile({
   busy,
   hidden = false,
   dragHandle,
+  actions = {},
   onAction,
   onSaveMeta,
   onRename,
   onHide,
   onUnhide,
 }: Props) {
+  const allowStart = actions.start !== false
+  const allowStop = actions.stop !== false
+  const allowRestart = actions.restart !== false
+  const allowEdit = actions.edit !== false
+  const allowDelete = actions.delete !== false
   const [editing, setEditing] = useState(false)
   const [displayName, setDisplayName] = useState(container.displayName)
   const [dockerName, setDockerName] = useState(container.name)
@@ -70,9 +85,9 @@ export function DockerTile({
           <button
             type="button"
             className="tile-name"
-            disabled={busy}
+            disabled={busy || !allowEdit}
             onClick={openEdit}
-            title="Edit"
+            title={allowEdit ? 'Edit' : undefined}
           >
             {container.displayName}
           </button>
@@ -138,40 +153,58 @@ export function DockerTile({
       </dl>
 
       <div className="tile-actions">
-        {canStart ? (
-          <button type="button" className="btn btn-start" disabled={busy} onClick={() => onAction('start')}>
-            Start
-          </button>
-        ) : isPaused ? (
+        {canStart
+          ? allowStart && (
+              <button
+                type="button"
+                className="btn btn-start"
+                disabled={busy}
+                onClick={() => onAction('start')}
+              >
+                Start
+              </button>
+            )
+          : isPaused
+            ? allowRestart && (
+                <button
+                  type="button"
+                  className="btn btn-start"
+                  disabled={busy}
+                  onClick={() => onAction('unpause')}
+                >
+                  Unpause
+                </button>
+              )
+            : allowStop && (
+                <button
+                  type="button"
+                  className="btn btn-stop"
+                  disabled={busy}
+                  onClick={() => onAction('stop')}
+                >
+                  Stop
+                </button>
+              )}
+        {allowRestart && (
           <button
             type="button"
-            className="btn btn-start"
-            disabled={busy}
-            onClick={() => onAction('unpause')}
+            className="btn"
+            disabled={busy || (!isRunning && !isPaused)}
+            onClick={() => onAction('restart')}
           >
-            Unpause
-          </button>
-        ) : (
-          <button type="button" className="btn btn-stop" disabled={busy} onClick={() => onAction('stop')}>
-            Stop
+            Restart
           </button>
         )}
-        <button
-          type="button"
-          className="btn"
-          disabled={busy || (!isRunning && !isPaused)}
-          onClick={() => onAction('restart')}
-        >
-          Restart
-        </button>
-        {isRunning && (
+        {isRunning && allowRestart && (
           <button type="button" className="btn" disabled={busy} onClick={() => onAction('pause')}>
             Pause
           </button>
         )}
-        <button type="button" className="btn" disabled={busy} onClick={openEdit}>
-          Edit
-        </button>
+        {allowEdit && (
+          <button type="button" className="btn" disabled={busy} onClick={openEdit}>
+            Edit
+          </button>
+        )}
         {hidden ? (
           <button type="button" className="btn" disabled={busy} onClick={onUnhide}>
             Unhide
@@ -181,16 +214,18 @@ export function DockerTile({
             Hide
           </button>
         )}
-        <button
-          type="button"
-          className="btn btn-danger"
-          disabled={busy}
-          onClick={() => {
-            if (confirm(`Remove container "${container.name}"?`)) onAction('remove')
-          }}
-        >
-          Remove
-        </button>
+        {allowDelete && (
+          <button
+            type="button"
+            className="btn btn-danger"
+            disabled={busy}
+            onClick={() => {
+              if (confirm(`Remove container "${container.name}"?`)) onAction('remove')
+            }}
+          >
+            Remove
+          </button>
+        )}
       </div>
 
       {editing && (
