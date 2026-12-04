@@ -27,6 +27,8 @@ export interface Pm2Process {
   execPath: string
   cwd: string
   instances: number
+  /** True for the PM2 process running this LOOKOUT instance — PM2 name is locked. */
+  isLookout?: boolean
 }
 
 export interface ProcessListResponse {

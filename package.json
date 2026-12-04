@@ -8,7 +8,7 @@
     "dev": "concurrently -n api,web -c teal,cyan \"npm run dev:server\" \"npm run dev:client\"",
     "dev:client": "vite",
     "dev:server": "node server/index.js",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && BASE_PATH=${BASE_PATH:-/chariot} vite build",
     "lint": "oxlint",
     "preview": "vite preview",
     "start": "node server/index.js"

@@ -994,13 +994,31 @@ code {
 
 .tile-name {
   margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
   font-size: 1.15rem;
   font-weight: 650;
   letter-spacing: -0.02em;
   line-height: 1.2;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  max-width: 100%;
+  cursor: pointer;
+}
+
+.tile-name:hover:not(:disabled),
+.tile-name:focus-visible:not(:disabled) {
+  color: var(--accent);
+}
+
+.tile-name:disabled {
+  cursor: default;
+  opacity: 1;
 }
 
 .tile-pm2-name {

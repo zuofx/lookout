@@ -55,7 +55,15 @@ export function SystemdTile({
     >
       <header className="tile-head">
         <div className="tile-title-block">
-          <h2 className="tile-name">{unit.displayName}</h2>
+          <button
+            type="button"
+            className="tile-name"
+            disabled={busy}
+            onClick={openEdit}
+            title="Edit"
+          >
+            {unit.displayName}
+          </button>
           <span className="tile-pm2-name">
             {unit.unit} · {unit.scope}
           </span>

@@ -193,6 +193,53 @@ function pm2Action(fn, id) {
   })
 }
 
+function pm2Start(opts) {
+  return new Promise((resolve, reject) => {
+    pm2.start(opts, (err, apps) => (err ? reject(err) : resolve(apps)))
+  })
+}
+
+/** Build pm2.start options from a live process dump (not the polluted runtime env blob). */
+function buildPm2StartOpts(env, name, { forceStopped = false } = {}) {
+  const mode = String(env.exec_mode || 'fork').replace(/_mode$/, '')
+  const opts = {
+    name,
+    script: env.pm_exec_path,
+    cwd: env.pm_cwd || undefined,
+    interpreter: env.exec_interpreter || 'none',
+    exec_mode: mode === 'cluster' ? 'cluster' : 'fork',
+    instances: Number(env.instances) > 0 ? Number(env.instances) : 1,
+    autorestart: forceStopped ? false : env.autorestart !== false,
+    watch: Boolean(env.watch),
+    merge_logs: env.merge_logs !== false,
+  }
+  if (Array.isArray(env.args) && env.args.length) opts.args = env.args
+  if (Array.isArray(env.node_args) && env.node_args.length) opts.node_args = env.node_args
+  if (env.exec_interpreter_args) opts.interpreter_args = env.exec_interpreter_args
+  if (env.max_memory_restart) opts.max_memory_restart = env.max_memory_restart
+  if (env.min_uptime != null) opts.min_uptime = env.min_uptime
+  if (env.namespace && env.namespace !== 'default') opts.namespace = env.namespace
+  return opts
+}
+
+const LOOKOUT_ROOT = path.resolve(__dirname, '..')
+const LOOKOUT_LAUNCH = path.join(LOOKOUT_ROOT, 'launch.sh')
+const LOOKOUT_SERVER = path.join(LOOKOUT_ROOT, 'server', 'index.js')
+
+/** Identify the PM2 process that runs this LOOKOUT instance (must never be renamed/deleted via self). */
+function isLookoutPm2Process(proc) {
+  const env = proc?.pm2_env || {}
+  const script = path.resolve(String(env.pm_exec_path || proc?.name || ''))
+  if (script === LOOKOUT_LAUNCH || script === LOOKOUT_SERVER) return true
+  const cwd = env.pm_cwd ? path.resolve(String(env.pm_cwd)) : ''
+  if (cwd === LOOKOUT_ROOT && (script.endsWith(`${path.sep}launch.sh`) || script.endsWith(`${path.sep}index.js`))) {
+    return true
+  }
+  const pid = proc?.pid
+  if (pid && (pid === process.pid || pid === process.ppid)) return true
+  return false
+}
+
 function formatUptime(ms) {
   if (!ms) return '—'
   const sec = Math.floor((Date.now() - ms) / 1000)
@@ -236,6 +283,7 @@ function serializeProcess(proc, meta) {
     execPath: env.pm_exec_path || '',
     cwd: env.pm_cwd || '',
     instances: env.instances ?? 1,
+    isLookout: isLookoutPm2Process(proc),
   }
 }
 
@@ -282,13 +330,14 @@ app.use(
         scriptSrc: [
           "'self'",
           'https://static.cloudflareinsights.com',
-          // Cloudflare Web Analytics inline loader (zone-injected)
+          // Cloudflare Web Analytics inline loaders (zone-injected; hashes vary)
           "'sha256-0jAUB4Ji7RCBDzQlpJoQr1s/Q+4+5hojDaqH3SJviHw='",
+          "'sha256-3prNNGB5yt8tQ+RD64GPRSs4Zex8FvAj5ZryvfzePdE='",
         ],
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
         imgSrc: ["'self'", 'data:'],
-        connectSrc: ["'self'", 'https://cloudflareinsights.com'],
+        connectSrc: ["'self'", 'https://cloudflareinsights.com', 'https://static.cloudflareinsights.com'],
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
         formAction: ["'self'"],
@@ -701,14 +750,16 @@ app.get('/api/docker', requireAuth, async (_req, res) => {
   }
 })
 
-app.post('/api/docker/:id/:action', requireAuth, async (req, res) => {
-  const { id, action } = req.params
+// Specific /rename must be registered before /:action or "rename" is treated as an action.
+app.post('/api/docker/:id/rename', requireAuth, async (req, res) => {
+  const { id } = req.params
+  const { name } = req.body || {}
   try {
-    await containerAction(id, action)
-    res.json({ ok: true })
+    const result = await renameContainer(id, name)
+    res.json(result)
   } catch (err) {
-    const status = /Invalid|required|Unknown action/i.test(err.message) ? 400 : 500
-    sendError(res, status, err, 'Container action failed')
+    const status = /Invalid|required/i.test(err.message) ? 400 : 500
+    sendError(res, status, err, 'Rename failed')
   }
 })
 
@@ -724,15 +775,14 @@ app.patch('/api/docker/:id/meta', requireAuth, (req, res) => {
   }
 })
 
-app.post('/api/docker/:id/rename', requireAuth, async (req, res) => {
-  const { id } = req.params
-  const { name } = req.body || {}
+app.post('/api/docker/:id/:action', requireAuth, async (req, res) => {
+  const { id, action } = req.params
   try {
-    const result = await renameContainer(id, name)
-    res.json(result)
+    await containerAction(id, action)
+    res.json({ ok: true })
   } catch (err) {
-    const status = /Invalid|required/i.test(err.message) ? 400 : 500
-    sendError(res, status, err, 'Rename failed')
+    const status = /Invalid|required|Unknown action/i.test(err.message) ? 400 : 500
+    sendError(res, status, err, 'Container action failed')
   }
 })
 
@@ -814,6 +864,87 @@ app.get('/api/processes', requireAuth, async (_req, res) => {
   }
 })
 
+// Specific /rename must be registered before /:action or "rename" is treated as an action.
+app.post('/api/processes/:id/rename', requireAuth, async (req, res) => {
+  let target
+  let newName
+  try {
+    target = assertPm2Target(req.params.id)
+    newName = assertPm2Name(req.body?.name)
+  } catch (err) {
+    return sendError(res, 400, err, 'Invalid rename request')
+  }
+
+  try {
+    await connectPm2()
+    const list = await pm2List()
+    const proc = list.find(
+      (p) => p.pm_id === target || p.name === target || p.pm2_env?.name === target,
+    )
+    if (!proc) {
+      return res.status(404).json({ error: 'Process not found' })
+    }
+    if (isLookoutPm2Process(proc)) {
+      return res.status(400).json({ error: 'The LOOKOUT process cannot be renamed.' })
+    }
+
+    const env = proc.pm2_env || {}
+    if (!env.pm_exec_path) {
+      return res.status(400).json({ error: 'Process has no script path to restart under a new name' })
+    }
+
+    const uniqueId = env.unique_id || String(proc.pm_id)
+    const oldName = env.name
+    const wasOnline = env.status === 'online'
+    const restoreOpts = buildPm2StartOpts(env, oldName, { forceStopped: !wasOnline })
+    const startOpts = buildPm2StartOpts(env, newName, { forceStopped: !wasOnline })
+
+    await pm2Action(pm2.delete.bind(pm2), proc.pm_id)
+
+    try {
+      const apps = await pm2Start(startOpts)
+      if (!wasOnline) {
+        const started = Array.isArray(apps) ? apps[0] : apps
+        const newId = started?.pm2_env?.pm_id ?? started?.pm_id
+        if (newId !== undefined) {
+          await pm2Action(pm2.stop.bind(pm2), newId)
+        }
+      }
+    } catch (startErr) {
+      // Best-effort restore so a failed rename does not leave the process deleted.
+      try {
+        const restored = await pm2Start(restoreOpts)
+        if (!wasOnline) {
+          const started = Array.isArray(restored) ? restored[0] : restored
+          const restoredId = started?.pm2_env?.pm_id ?? started?.pm_id
+          if (restoredId !== undefined) {
+            await pm2Action(pm2.stop.bind(pm2), restoredId)
+          }
+        }
+      } catch (restoreErr) {
+        console.error('[api] rename restore failed', restoreErr instanceof Error ? restoreErr.message : restoreErr)
+      }
+      throw startErr
+    }
+
+    const meta = readMeta()
+    const prev = meta[uniqueId] || meta[oldName] || {}
+    meta[uniqueId] = {
+      ...prev,
+      name: newName,
+      displayName: prev.displayName && prev.displayName !== oldName ? prev.displayName : newName,
+    }
+    if (meta[oldName] && oldName !== uniqueId) delete meta[oldName]
+    writeMeta(meta)
+
+    res.json({ ok: true, name: newName })
+  } catch (err) {
+    sendError(res, 500, err, 'Rename failed')
+  } finally {
+    pm2.disconnect()
+  }
+})
+
 app.post('/api/processes/:id/:action', requireAuth, async (req, res) => {
   const action = req.params.action
   const allowed = {
@@ -875,82 +1006,6 @@ app.patch('/api/processes/:uniqueId/meta', requireAuth, (req, res) => {
     res.json({ ok: true, meta: meta[uniqueId] })
   } catch (err) {
     sendError(res, 400, err, 'Failed to update process metadata')
-  }
-})
-
-app.post('/api/processes/:id/rename', requireAuth, async (req, res) => {
-  let target
-  let newName
-  try {
-    target = assertPm2Target(req.params.id)
-    newName = assertPm2Name(req.body?.name)
-  } catch (err) {
-    return sendError(res, 400, err, 'Invalid rename request')
-  }
-
-  try {
-    await connectPm2()
-    const list = await pm2List()
-    const proc = list.find(
-      (p) => p.pm_id === target || p.name === target || p.pm2_env?.name === target,
-    )
-    if (!proc) {
-      return res.status(404).json({ error: 'Process not found' })
-    }
-
-    const env = proc.pm2_env || {}
-    const uniqueId = env.unique_id || String(proc.pm_id)
-    const oldName = env.name
-    const wasOnline = env.status === 'online'
-
-    const startOpts = {
-      name: newName,
-      script: env.pm_exec_path,
-      cwd: env.pm_cwd,
-      interpreter: env.exec_interpreter,
-      exec_mode: env.exec_mode,
-      instances: env.instances,
-      env: env.env || {},
-      autorestart: env.autorestart,
-      watch: env.watch,
-    }
-
-    await pm2Action(pm2.delete.bind(pm2), proc.pm_id)
-
-    if (wasOnline) {
-      await new Promise((resolve, reject) => {
-        pm2.start(startOpts, (err) => (err ? reject(err) : resolve()))
-      })
-    } else {
-      await new Promise((resolve, reject) => {
-        pm2.start({ ...startOpts, autorestart: false }, (err, apps) => {
-          if (err) return reject(err)
-          const started = Array.isArray(apps) ? apps[0] : apps
-          const newId = started?.pm2_env?.pm_id ?? started?.pm_id
-          if (newId !== undefined) {
-            pm2.stop(newId, (stopErr) => (stopErr ? reject(stopErr) : resolve()))
-          } else {
-            resolve()
-          }
-        })
-      })
-    }
-
-    const meta = readMeta()
-    const prev = meta[uniqueId] || meta[oldName] || {}
-    meta[uniqueId] = {
-      ...prev,
-      name: newName,
-      displayName: prev.displayName && prev.displayName !== oldName ? prev.displayName : newName,
-    }
-    if (meta[oldName] && oldName !== uniqueId) delete meta[oldName]
-    writeMeta(meta)
-
-    res.json({ ok: true, name: newName })
-  } catch (err) {
-    sendError(res, 500, err, 'Rename failed')
-  } finally {
-    pm2.disconnect()
   }
 })
 

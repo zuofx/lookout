@@ -65,7 +65,15 @@ export function DockerTile({
     >
       <header className="tile-head">
         <div className="tile-title-block">
-          <h2 className="tile-name">{container.displayName}</h2>
+          <button
+            type="button"
+            className="tile-name"
+            disabled={busy}
+            onClick={openEdit}
+            title="Edit"
+          >
+            {container.displayName}
+          </button>
           {container.displayName !== container.name && (
             <span className="tile-pm2-name">{container.name}</span>
           )}

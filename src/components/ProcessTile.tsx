@@ -39,11 +39,13 @@ export function ProcessTile({
     setEditing(true)
   }
 
+  const renameLocked = Boolean(process.isLookout)
+
   const save = async () => {
     setSaving(true)
     try {
       await onSaveMeta({ displayName: displayName.trim(), description: description.trim() })
-      if (pm2Name.trim() && pm2Name.trim() !== process.name) {
+      if (!renameLocked && pm2Name.trim() && pm2Name.trim() !== process.name) {
         await onRename(pm2Name.trim())
       }
       setEditing(false)
@@ -64,7 +66,15 @@ export function ProcessTile({
     >
       <header className="tile-head">
         <div className="tile-title-block">
-          <h2 className="tile-name">{process.displayName}</h2>
+          <button
+            type="button"
+            className="tile-name"
+            disabled={busy}
+            onClick={openEdit}
+            title="Edit"
+          >
+            {process.displayName}
+          </button>
           {process.displayName !== process.name && (
             <span className="tile-pm2-name">{process.name}</span>
           )}
@@ -185,8 +195,18 @@ export function ProcessTile({
             </label>
             <label>
               PM2 name
-              <input value={pm2Name} onChange={(e) => setPm2Name(e.target.value)} disabled={saving} />
+              <input
+                value={pm2Name}
+                onChange={(e) => setPm2Name(e.target.value)}
+                disabled={saving || renameLocked}
+                title={renameLocked ? 'The LOOKOUT process cannot be renamed' : undefined}
+              />
             </label>
+            {renameLocked && (
+              <p className="auth-hint" style={{ margin: 0 }}>
+                The LOOKOUT process cannot be renamed.
+              </p>
+            )}
             <label>
               Description
               <textarea
