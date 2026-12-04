@@ -14,6 +14,7 @@ dist-ssr
 server/settings.json
 server/auth.json
 server/sessions.json
+server/metadata.json
 server/docker-metadata.json
 server/systemd-watched.json
 server/trusted-sources.json
