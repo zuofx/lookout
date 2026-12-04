@@ -15,6 +15,9 @@ dist-ssr
 # Instance-local server state (auth, sessions, settings, tile metadata, watchlists)
 server/*.json
 
+# Host-specific process launcher (paths, BASE_PATH, Node version)
+launch.sh
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
