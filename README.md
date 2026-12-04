@@ -4,6 +4,8 @@
 
 Built with Vite + React + TypeScript (frontend) and Express (API). Designed to bind to `127.0.0.1` and optionally sit behind Cloudflare Tunnel (`cloudflared`).
 
+> **Disclaimer:** LOOKOUT is early beta software. Expect bugs and breaking changes. Use at your own risk — especially on production hosts or when exposing it beyond localhost.
+
 ## Features
 
 - **Auth** — first-run setup creates a single admin account; session cookies (`httpOnly`, `SameSite=strict`); optional **Remember me** (30-day vs browser-session cookie)
