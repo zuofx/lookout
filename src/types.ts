@@ -53,9 +53,15 @@ export interface AppearanceSettings {
   accentColor: string
 }
 
+export interface SystemdSettings {
+  /** Allowed unit file endings for Add service search (e.g. .service, .timer). */
+  unitSuffixes: string[]
+}
+
 export interface AppSettings {
   ssh: SshSettings
   appearance: AppearanceSettings
+  systemd: SystemdSettings
 }
 
 export interface SshSettingsUpdate {
@@ -73,6 +79,7 @@ export interface SshSettingsUpdate {
 export interface SettingsUpdate {
   ssh?: SshSettingsUpdate
   appearance?: Partial<AppearanceSettings>
+  systemd?: Partial<SystemdSettings>
 }
 
 export interface DockerContainer {

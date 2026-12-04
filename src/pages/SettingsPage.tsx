@@ -35,6 +35,12 @@ export function SettingsPage() {
   const [appearanceMessage, setAppearanceMessage] = useState<string | null>(null)
   const [appearanceError, setAppearanceError] = useState<string | null>(null)
 
+  const [unitSuffixes, setUnitSuffixes] = useState<string[]>(['.service'])
+  const [suffixDraft, setSuffixDraft] = useState('')
+  const [savingSystemd, setSavingSystemd] = useState(false)
+  const [systemdMessage, setSystemdMessage] = useState<string | null>(null)
+  const [systemdError, setSystemdError] = useState<string | null>(null)
+
   const [adminUsername, setAdminUsername] = useState(authUsername || '')
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -57,6 +63,11 @@ export function SettingsPage() {
           const accent = data.appearance?.accentColor || DEFAULT_ACCENT
           setAccentColor(accent)
           applyAccentColor(accent)
+          setUnitSuffixes(
+            Array.isArray(data.systemd?.unitSuffixes) && data.systemd.unitSuffixes.length
+              ? data.systemd.unitSuffixes
+              : ['.service'],
+          )
           setError(null)
         }
       } catch (err) {
@@ -128,6 +139,60 @@ export function SettingsPage() {
       setAppearanceError(err instanceof Error ? err.message : 'Failed to save appearance')
     } finally {
       setSavingAppearance(false)
+    }
+  }
+
+  const normalizeSuffixInput = (value: string) => {
+    let s = value.trim().toLowerCase()
+    if (!s) return null
+    if (!s.startsWith('.')) s = `.${s}`
+    if (!/^\.[a-z][a-z0-9]{0,15}$/.test(s)) return null
+    return s
+  }
+
+  const addSuffix = () => {
+    const next = normalizeSuffixInput(suffixDraft)
+    if (!next) {
+      setSystemdError('Use a suffix like .timer or .socket')
+      return
+    }
+    if (unitSuffixes.includes(next)) {
+      setSystemdError(`${next} is already listed`)
+      return
+    }
+    setUnitSuffixes((prev) => [...prev, next])
+    setSuffixDraft('')
+    setSystemdError(null)
+    setSystemdMessage(null)
+  }
+
+  const removeSuffix = (suffix: string) => {
+    if (unitSuffixes.length <= 1) {
+      setSystemdError('Keep at least one unit ending')
+      return
+    }
+    setUnitSuffixes((prev) => prev.filter((s) => s !== suffix))
+    setSystemdError(null)
+    setSystemdMessage(null)
+  }
+
+  const onSystemdSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    setSystemdError(null)
+    setSystemdMessage(null)
+    if (unitSuffixes.length === 0) {
+      setSystemdError('Keep at least one unit ending')
+      return
+    }
+    setSavingSystemd(true)
+    try {
+      const saved = await saveSettings({ systemd: { unitSuffixes } })
+      setUnitSuffixes(saved.systemd.unitSuffixes)
+      setSystemdMessage('Systemd unit endings saved.')
+    } catch (err) {
+      setSystemdError(err instanceof Error ? err.message : 'Failed to save systemd settings')
+    } finally {
+      setSavingSystemd(false)
     }
   }
 
@@ -264,6 +329,76 @@ export function SettingsPage() {
           <div className="settings-actions">
             <button type="submit" className="btn btn-start" disabled={savingAppearance}>
               {savingAppearance ? 'Saving…' : 'Save appearance'}
+            </button>
+          </div>
+        </form>
+
+        {systemdError && (
+          <div className="banner error" role="alert">
+            {systemdError}
+            <button type="button" onClick={() => setSystemdError(null)} aria-label="Dismiss">
+              ×
+            </button>
+          </div>
+        )}
+        {systemdMessage && (
+          <div className="banner success" role="status">
+            {systemdMessage}
+          </div>
+        )}
+
+        <form className="settings-card" onSubmit={onSystemdSubmit}>
+          <div className="settings-card-head">
+            <h2>Systemd unit endings</h2>
+            <p>
+              Control which unit types appear in Add service (e.g. <code>.service</code>,{' '}
+              <code>.timer</code>, <code>.socket</code>).
+            </p>
+          </div>
+
+          <div className="suffix-list" aria-label="Configured unit endings">
+            {unitSuffixes.map((suffix) => (
+              <span key={suffix} className="suffix-chip">
+                <code>{suffix}</code>
+                <button
+                  type="button"
+                  className="suffix-chip-remove"
+                  onClick={() => removeSuffix(suffix)}
+                  aria-label={`Remove ${suffix}`}
+                  disabled={savingSystemd || unitSuffixes.length <= 1}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+
+          <div className="suffix-add-row">
+            <label className="field field-wide">
+              Add ending
+              <div className="accent-row">
+                <input
+                  value={suffixDraft}
+                  onChange={(e) => {
+                    setSuffixDraft(e.target.value)
+                    setSystemdError(null)
+                    setSystemdMessage(null)
+                  }}
+                  placeholder=".timer"
+                  spellCheck={false}
+                  autoComplete="off"
+                  disabled={savingSystemd}
+                />
+                <button type="button" className="btn" onClick={addSuffix} disabled={savingSystemd}>
+                  Add
+                </button>
+              </div>
+            </label>
+          </div>
+
+          <div className="settings-actions">
+            <button type="submit" className="btn btn-start" disabled={savingSystemd}>
+              {savingSystemd ? 'Saving…' : 'Save unit endings'}
             </button>
           </div>
         </form>

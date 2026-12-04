@@ -4,7 +4,12 @@ import os from 'os'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { randomToken } from './security.js'
-import { assertSystemdUnit, assertSystemdWatchId } from './validate.js'
+import {
+  assertSystemdUnit,
+  assertSystemdWatchId,
+  normalizeUnitSuffixes,
+  stripUnitSuffix,
+} from './validate.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WATCH_PATH = path.join(__dirname, 'systemd-watched.json')
@@ -69,14 +74,16 @@ function parseShow(text) {
   return out
 }
 
-function normalizeUnitName(name) {
-  return assertSystemdUnit(name)
+function normalizeUnitName(name, suffixes) {
+  return assertSystemdUnit(name, suffixes)
 }
 
-async function listUnitFiles(scope) {
+async function listUnitFiles(scope, suffixes) {
   const user = scope === 'user'
+  const allowed = normalizeUnitSuffixes(suffixes)
+  const types = allowed.map((s) => s.slice(1)).join(',')
   const stdout = await run(
-    ['list-unit-files', '--type=service', '--no-pager', '--plain', '--no-legend'],
+    ['list-unit-files', `--type=${types}`, '--no-pager', '--plain', '--no-legend'],
     { user },
   )
   const units = []
@@ -85,8 +92,10 @@ async function listUnitFiles(scope) {
     if (!trimmed) continue
     const parts = trimmed.split(/\s+/)
     const unit = parts[0]
-    if (!unit || !unit.endsWith('.service')) continue
-    if (unit.includes('@') && unit.endsWith('@.service')) continue
+    if (!unit) continue
+    if (!allowed.some((s) => unit.endsWith(s))) continue
+    // Skip template units like foo@.service / foo@.timer
+    if (/@[^.]*\.[a-z0-9]+$/i.test(unit) && unit.includes('@.')) continue
     units.push({
       unit,
       scope,
@@ -97,13 +106,14 @@ async function listUnitFiles(scope) {
   return units
 }
 
-export async function listAvailableUnits(query = '') {
+export async function listAvailableUnits(query = '', suffixes = ['.service']) {
+  const allowed = normalizeUnitSuffixes(suffixes)
   const q = String(query || '')
     .trim()
     .toLowerCase()
   const [systemUnits, userUnits] = await Promise.all([
-    listUnitFiles('system').catch(() => []),
-    listUnitFiles('user').catch(() => []),
+    listUnitFiles('system', allowed).catch(() => []),
+    listUnitFiles('user', allowed).catch(() => []),
   ])
   const watched = new Set(readWatched().map((w) => `${w.scope}:${w.unit}`))
   let all = [...systemUnits, ...userUnits].filter((u) => !watched.has(`${u.scope}:${u.unit}`))
@@ -116,8 +126,8 @@ export async function listAvailableUnits(query = '') {
   return all
 }
 
-async function showUnit(unit, scope) {
-  const safeUnit = assertSystemdUnit(unit)
+async function showUnit(unit, scope, suffixes) {
+  const safeUnit = assertSystemdUnit(unit, suffixes)
   const stdout = await run(
     [
       'show',
@@ -176,19 +186,21 @@ function formatUptime(timestamp) {
   return `${s}s`
 }
 
-export async function listWatchedUnits() {
+export async function listWatchedUnits(suffixes = ['.service']) {
+  const allowed = normalizeUnitSuffixes(suffixes)
   const watched = readWatched()
   const results = await Promise.all(
     watched.map(async (item) => {
+      const shortName = stripUnitSuffix(item.unit, allowed)
       try {
-        const show = await showUnit(item.unit, item.scope)
+        const show = await showUnit(item.unit, item.scope, allowed)
         const status = mapStatus(show.ActiveState, show.SubState)
         return {
           id: item.id,
           unit: item.unit,
           scope: item.scope,
-          name: item.unit.replace(/\.service$/, ''),
-          displayName: item.displayName || item.unit.replace(/\.service$/, ''),
+          name: shortName,
+          displayName: item.displayName || shortName,
           description: item.description || show.Description || '',
           status,
           activeState: show.ActiveState || 'unknown',
@@ -206,8 +218,8 @@ export async function listWatchedUnits() {
           id: item.id,
           unit: item.unit,
           scope: item.scope,
-          name: item.unit.replace(/\.service$/, ''),
-          displayName: item.displayName || item.unit.replace(/\.service$/, ''),
+          name: shortName,
+          displayName: item.displayName || shortName,
           description: item.description || '',
           status: 'unknown',
           activeState: 'unknown',
@@ -226,8 +238,9 @@ export async function listWatchedUnits() {
   return results
 }
 
-export function addWatchedUnit({ unit, scope, displayName, description }) {
-  const normalized = normalizeUnitName(unit)
+export function addWatchedUnit({ unit, scope, displayName, description }, suffixes = ['.service']) {
+  const allowed = normalizeUnitSuffixes(suffixes)
+  const normalized = normalizeUnitName(unit, allowed)
   const sc = scope === 'user' ? 'user' : 'system'
   if (!normalized) throw new Error('unit is required')
 
@@ -240,7 +253,7 @@ export function addWatchedUnit({ unit, scope, displayName, description }) {
     id: randomToken(12),
     unit: normalized,
     scope: sc,
-    displayName: String(displayName || normalized.replace(/\.service$/, '')).slice(0, 120),
+    displayName: String(displayName || stripUnitSuffix(normalized, allowed)).slice(0, 120),
     description: String(description || '').slice(0, 500),
     addedAt: new Date().toISOString(),
   }
@@ -284,7 +297,20 @@ export async function unitAction(id, action) {
   const cmd = allowed[action]
   if (!cmd) throw new Error(`Unknown action: ${action}`)
 
-  const unit = assertSystemdUnit(item.unit)
+  // Already-watched units may use any previously accepted ending.
+  const unit = assertSystemdUnit(item.unit, [
+    '.service',
+    '.timer',
+    '.socket',
+    '.path',
+    '.target',
+    '.mount',
+    '.automount',
+    '.swap',
+    '.slice',
+    '.scope',
+    '.device',
+  ])
   await run([cmd, unit], { user: item.scope === 'user' })
   return { ok: true }
 }

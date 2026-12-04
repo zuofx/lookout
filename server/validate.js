@@ -16,13 +16,62 @@ export function assertDockerName(value) {
   return v
 }
 
-export function assertSystemdUnit(value) {
+const DEFAULT_UNIT_SUFFIXES = ['.service']
+
+/** Normalize user-configured unit endings (e.g. .service, .timer). */
+export function normalizeUnitSuffixes(value) {
+  const raw = Array.isArray(value) ? value : DEFAULT_UNIT_SUFFIXES
+  const out = []
+  const seen = new Set()
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    let s = item.trim().toLowerCase()
+    if (!s) continue
+    if (!s.startsWith('.')) s = `.${s}`
+    if (!/^\.[a-z][a-z0-9]{0,15}$/.test(s)) continue
+    if (seen.has(s)) continue
+    seen.add(s)
+    out.push(s)
+    if (out.length >= 16) break
+  }
+  return out.length ? out : [...DEFAULT_UNIT_SUFFIXES]
+}
+
+export function stripUnitSuffix(unit, suffixes = DEFAULT_UNIT_SUFFIXES) {
+  const name = String(unit || '')
+  const allowed = normalizeUnitSuffixes(suffixes)
+  for (const suffix of allowed) {
+    if (name.endsWith(suffix)) return name.slice(0, -suffix.length)
+  }
+  return name.replace(/\.[a-z0-9]+$/i, '')
+}
+
+export function assertSystemdUnit(value, suffixes = DEFAULT_UNIT_SUFFIXES) {
+  const allowed = normalizeUnitSuffixes(suffixes)
   const raw = String(value || '').trim()
-  const v = raw.endsWith('.service') ? raw : `${raw}.service`
-  if (v.startsWith('-')) throw new Error('Invalid unit')
+  if (!raw) throw new Error('Invalid unit')
+  if (raw.startsWith('-')) throw new Error('Invalid unit')
+
+  let v = raw
+  const matched = allowed.find((s) => raw.toLowerCase().endsWith(s))
+  if (matched) {
+    // keep original casing for the name; force lowercase suffix
+    v = raw.slice(0, raw.length - matched.length) + matched
+  } else {
+    const existing = raw.match(/\.[a-z0-9]+$/i)
+    if (existing && !allowed.includes(existing[0].toLowerCase())) {
+      throw new Error(`Unit type ${existing[0]} is not allowed`)
+    }
+    const fallback = allowed.includes('.service') ? '.service' : allowed[0]
+    v = `${raw}${fallback}`
+  }
+
   if (v.length > 256) throw new Error('Invalid unit')
+  const suffixPattern = allowed.map((s) => s.replace('.', '\\.')).join('|')
   // allow systemd escaping like \x2d
-  if (!/^[a-zA-Z0-9@._:\\-]+\.service$/.test(v)) throw new Error('Invalid unit')
+  if (!new RegExp(`^[a-zA-Z0-9@._:\\\\-]+(${suffixPattern})$`, 'i').test(v)) {
+    throw new Error('Invalid unit')
+  }
   return v
 }
 

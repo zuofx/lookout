@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { Pm2Process } from '../types'
 
 interface Props {
   process: Pm2Process
   busy: boolean
   hidden?: boolean
+  dragHandle?: ReactNode
   onAction: (action: 'start' | 'stop' | 'restart' | 'reload' | 'delete') => void
   onSaveMeta: (data: { displayName: string; description: string }) => Promise<void>
   onRename: (name: string) => Promise<void>
@@ -20,6 +21,7 @@ export function ProcessTile({
   process,
   busy,
   hidden = false,
+  dragHandle,
   onAction,
   onSaveMeta,
   onRename,
@@ -80,6 +82,7 @@ export function ProcessTile({
           )}
         </div>
         <div className="tile-head-badges">
+          {dragHandle}
           {hidden && <span className="badge badge-hidden">hidden</span>}
           <span className={`badge badge-${process.status}`}>{statusLabel(process.status)}</span>
         </div>

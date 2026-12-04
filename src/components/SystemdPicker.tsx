@@ -69,15 +69,18 @@ export function SystemdPicker({ open, onClose, onAdded }: Props) {
         aria-modal="true"
         aria-label="Add systemd service"
       >
-        <h3>Add systemd service</h3>
-        <p className="picker-sub">Search system and user units, then add them to the dashboard.</p>
+        <h3>Add systemd unit</h3>
+        <p className="picker-sub">
+          Search system and user units (types configured in Settings), then add them to the
+          dashboard.
+        </p>
 
         <div className="picker-controls">
           <input
             className="picker-search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search services…"
+            placeholder="Search units…"
             autoFocus
           />
           <div className="picker-scopes" role="group" aria-label="Scope filter">

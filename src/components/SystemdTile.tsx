@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { SystemdUnit } from '../types'
 
 interface Props {
   unit: SystemdUnit
   busy: boolean
   hidden?: boolean
+  dragHandle?: ReactNode
   onAction: (action: 'start' | 'stop' | 'restart' | 'reload') => void
   onSaveMeta: (data: { displayName: string; description: string }) => Promise<void>
   onRemove: () => void
@@ -16,6 +17,7 @@ export function SystemdTile({
   unit,
   busy,
   hidden = false,
+  dragHandle,
   onAction,
   onSaveMeta,
   onRemove,
@@ -69,6 +71,7 @@ export function SystemdTile({
           </span>
         </div>
         <div className="tile-head-badges">
+          {dragHandle}
           {hidden && <span className="badge badge-hidden">hidden</span>}
           <span className={`badge badge-${unit.status}`}>{unit.status}</span>
         </div>

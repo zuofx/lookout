@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { DockerContainer } from '../types'
 
 interface Props {
   container: DockerContainer
   busy: boolean
   hidden?: boolean
+  dragHandle?: ReactNode
   onAction: (action: 'start' | 'stop' | 'restart' | 'pause' | 'unpause' | 'remove') => void
   onSaveMeta: (data: { displayName: string; description: string }) => Promise<void>
   onRename: (name: string) => Promise<void>
@@ -20,6 +21,7 @@ export function DockerTile({
   container,
   busy,
   hidden = false,
+  dragHandle,
   onAction,
   onSaveMeta,
   onRename,
@@ -79,6 +81,7 @@ export function DockerTile({
           )}
         </div>
         <div className="tile-head-badges">
+          {dragHandle}
           {hidden && <span className="badge badge-hidden">hidden</span>}
           <span className={`badge badge-${container.status}`}>{statusLabel(container.status)}</span>
         </div>

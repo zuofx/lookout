@@ -47,6 +47,7 @@ import {
 import {
   assertMetaString,
   assertPm2Target,
+  normalizeUnitSuffixes,
   safeClientError,
 } from './validate.js'
 
@@ -80,6 +81,9 @@ const DEFAULT_SETTINGS = {
   },
   appearance: {
     accentColor: DEFAULT_ACCENT,
+  },
+  systemd: {
+    unitSuffixes: ['.service'],
   },
 }
 
@@ -141,10 +145,21 @@ function readSettings() {
         accentColor:
           normalizeAccent(raw.appearance?.accentColor) || DEFAULT_SETTINGS.appearance.accentColor,
       },
+      systemd: {
+        ...DEFAULT_SETTINGS.systemd,
+        ...(raw.systemd || {}),
+        unitSuffixes: normalizeUnitSuffixes(
+          raw.systemd?.unitSuffixes ?? DEFAULT_SETTINGS.systemd.unitSuffixes,
+        ),
+      },
     }
   } catch {
     return structuredClone(DEFAULT_SETTINGS)
   }
+}
+
+function unitSuffixesFromSettings() {
+  return normalizeUnitSuffixes(readSettings().systemd?.unitSuffixes)
 }
 
 function writeSettings(settings) {
@@ -159,6 +174,7 @@ function writeSettings(settings) {
 function publicSettings(settings) {
   const ssh = settings.ssh || DEFAULT_SETTINGS.ssh
   const appearance = settings.appearance || DEFAULT_SETTINGS.appearance
+  const systemd = settings.systemd || DEFAULT_SETTINGS.systemd
   return {
     ssh: {
       host: ssh.host || '',
@@ -171,6 +187,9 @@ function publicSettings(settings) {
     },
     appearance: {
       accentColor: normalizeAccent(appearance.accentColor) || DEFAULT_ACCENT,
+    },
+    systemd: {
+      unitSuffixes: normalizeUnitSuffixes(systemd.unitSuffixes),
     },
   }
 }
@@ -788,7 +807,7 @@ app.post('/api/docker/:id/:action', requireAuth, async (req, res) => {
 
 app.get('/api/systemd', requireAuth, async (_req, res) => {
   try {
-    const units = await listWatchedUnits()
+    const units = await listWatchedUnits(unitSuffixesFromSettings())
     res.json({ units })
   } catch (err) {
     sendError(res, 500, err, 'Failed to list systemd units')
@@ -798,7 +817,7 @@ app.get('/api/systemd', requireAuth, async (_req, res) => {
 app.get('/api/systemd/available', requireAuth, async (req, res) => {
   try {
     const q = String(req.query.q || '').slice(0, 120)
-    const units = await listAvailableUnits(q)
+    const units = await listAvailableUnits(q, unitSuffixesFromSettings())
     res.json({ units })
   } catch (err) {
     sendError(res, 500, err, 'Failed to search systemd units')
@@ -807,8 +826,9 @@ app.get('/api/systemd/available', requireAuth, async (req, res) => {
 
 app.post('/api/systemd', requireAuth, async (req, res) => {
   try {
-    const entry = addWatchedUnit(req.body || {})
-    const units = await listWatchedUnits()
+    const suffixes = unitSuffixesFromSettings()
+    const entry = addWatchedUnit(req.body || {}, suffixes)
+    const units = await listWatchedUnits(suffixes)
     const unit = units.find((u) => u.id === entry.id) || entry
     res.json({ ok: true, unit })
   } catch (err) {
@@ -1019,6 +1039,7 @@ app.put('/api/settings', requireAuth, (req, res) => {
     const body = req.body || {}
     const nextSsh = { ...current.ssh }
     const nextAppearance = { ...current.appearance }
+    const nextSystemd = { ...current.systemd }
     const dataKey = req.session.dataKey
 
     if (body.ssh && typeof body.ssh === 'object') {
@@ -1072,6 +1093,15 @@ app.put('/api/settings', requireAuth, (req, res) => {
       }
     }
 
+    if (body.systemd && typeof body.systemd === 'object') {
+      if (body.systemd.unitSuffixes !== undefined) {
+        if (!Array.isArray(body.systemd.unitSuffixes)) {
+          return res.status(400).json({ error: 'unitSuffixes must be an array' })
+        }
+        nextSystemd.unitSuffixes = normalizeUnitSuffixes(body.systemd.unitSuffixes)
+      }
+    }
+
     // Re-encrypt any leftover plaintext secrets when settings are saved
     if (secretPresent(nextSsh.password) && !String(nextSsh.password).startsWith('enc:v1:')) {
       nextSsh.password = encryptSecret(nextSsh.password, dataKey)
@@ -1080,7 +1110,7 @@ app.put('/api/settings', requireAuth, (req, res) => {
       nextSsh.passphrase = encryptSecret(nextSsh.passphrase, dataKey)
     }
 
-    const next = { ...current, ssh: nextSsh, appearance: nextAppearance }
+    const next = { ...current, ssh: nextSsh, appearance: nextAppearance, systemd: nextSystemd }
     writeSettings(next)
     res.json(publicSettings(next))
   } catch (err) {

@@ -18,6 +18,7 @@ import { useAuth } from '../auth'
 import { DockerTile } from '../components/DockerTile'
 import { ProcessTile } from '../components/ProcessTile'
 import { ResourceMonitor } from '../components/ResourceMonitor'
+import { SortableTile } from '../components/SortableTile'
 import { SystemdPicker } from '../components/SystemdPicker'
 import { SystemdTile } from '../components/SystemdTile'
 import {
@@ -27,6 +28,14 @@ import {
   writeHiddenStore,
   type HiddenSection,
 } from '../hiddenTiles'
+import {
+  moveInVisibleOrder,
+  normalizeOrder,
+  readOrderStore,
+  sortByOrder,
+  writeOrderStore,
+  type OrderSection,
+} from '../tileOrder'
 import type { DockerContainer, Pm2Process, SystemdUnit } from '../types'
 
 interface Props {
@@ -49,6 +58,9 @@ export function ManagementPage({ onHostname }: Props) {
   const [busySystemd, setBusySystemd] = useState<Set<string>>(new Set())
   const [pickerOpen, setPickerOpen] = useState(false)
   const [hiddenStore, setHiddenStore] = useState(readHiddenStore)
+  const [orderStore, setOrderStore] = useState(readOrderStore)
+  const [dragging, setDragging] = useState<{ section: OrderSection; id: string } | null>(null)
+  const [overId, setOverId] = useState<string | null>(null)
   const [showHidden, setShowHidden] = useState({
     pm2: false,
     docker: false,
@@ -63,23 +75,68 @@ export function ManagementPage({ onHostname }: Props) {
     })
   }
 
+  const reorderSection = (section: OrderSection, visibleIds: string[], fromId: string, toId: string) => {
+    setOrderStore((prev) => {
+      const nextOrder = moveInVisibleOrder(prev[section], visibleIds, fromId, toId)
+      const next = { ...prev, [section]: nextOrder }
+      writeOrderStore(next)
+      return next
+    })
+  }
+
+  const orderedProcesses = useMemo(
+    () => sortByOrder(processes, orderStore.pm2, (p) => String(p.uniqueId || p.id)),
+    [processes, orderStore.pm2],
+  )
+  const orderedContainers = useMemo(
+    () => sortByOrder(containers, orderStore.docker, (c) => c.id),
+    [containers, orderStore.docker],
+  )
+  const orderedSystemd = useMemo(
+    () => sortByOrder(systemdUnits, orderStore.systemd, (u) => u.id),
+    [systemdUnits, orderStore.systemd],
+  )
+
   const visibleProcesses = useMemo(
     () =>
-      processes.filter(
+      orderedProcesses.filter(
         (p) => showHidden.pm2 || !hiddenStore.pm2.includes(String(p.uniqueId || p.id)),
       ),
-    [processes, hiddenStore.pm2, showHidden.pm2],
+    [orderedProcesses, hiddenStore.pm2, showHidden.pm2],
   )
   const visibleContainers = useMemo(
     () =>
-      containers.filter((c) => showHidden.docker || !hiddenStore.docker.includes(c.id)),
-    [containers, hiddenStore.docker, showHidden.docker],
+      orderedContainers.filter((c) => showHidden.docker || !hiddenStore.docker.includes(c.id)),
+    [orderedContainers, hiddenStore.docker, showHidden.docker],
   )
   const visibleSystemd = useMemo(
     () =>
-      systemdUnits.filter((u) => showHidden.systemd || !hiddenStore.systemd.includes(u.id)),
-    [systemdUnits, hiddenStore.systemd, showHidden.systemd],
+      orderedSystemd.filter((u) => showHidden.systemd || !hiddenStore.systemd.includes(u.id)),
+    [orderedSystemd, hiddenStore.systemd, showHidden.systemd],
   )
+
+  // Keep saved order in sync when new tiles appear
+  useEffect(() => {
+    const pm2Ids = processes.map((p) => String(p.uniqueId || p.id))
+    const dockerIds = containers.map((c) => c.id)
+    const systemdIds = systemdUnits.map((u) => u.id)
+    setOrderStore((prev) => {
+      const next = {
+        pm2: normalizeOrder(prev.pm2, pm2Ids),
+        docker: normalizeOrder(prev.docker, dockerIds),
+        systemd: normalizeOrder(prev.systemd, systemdIds),
+      }
+      if (
+        next.pm2.join('\0') === prev.pm2.join('\0') &&
+        next.docker.join('\0') === prev.docker.join('\0') &&
+        next.systemd.join('\0') === prev.systemd.join('\0')
+      ) {
+        return prev
+      }
+      writeOrderStore(next)
+      return next
+    })
+  }, [processes, containers, systemdUnits])
 
   const refresh = useCallback(
     async (silent = false) => {
@@ -213,6 +270,9 @@ export function ManagementPage({ onHostname }: Props) {
   const systemdRunning = systemdUnits.filter(
     (u) => u.status === 'running' || u.status === 'active',
   ).length
+  const pm2VisibleIds = visibleProcesses.map((p) => String(p.uniqueId || p.id))
+  const dockerVisibleIds = visibleContainers.map((c) => c.id)
+  const systemdVisibleIds = visibleSystemd.map((u) => u.id)
 
   return (
     <>
@@ -317,17 +377,43 @@ export function ManagementPage({ onHostname }: Props) {
               const key = String(proc.uniqueId || proc.id)
               const isHidden = hiddenStore.pm2.includes(key)
               return (
-                <ProcessTile
+                <SortableTile
                   key={key}
-                  process={proc}
-                  busy={busyIds.has(proc.id)}
-                  hidden={isHidden}
-                  onAction={(action) => withBusy(proc.id, () => processAction(proc.id, action))}
-                  onSaveMeta={(data) => withBusy(proc.id, () => updateMeta(proc.uniqueId, data))}
-                  onRename={(name) => withBusy(proc.id, () => renameProcess(proc.id, name))}
-                  onHide={() => setSectionHidden('pm2', key, true)}
-                  onUnhide={() => setSectionHidden('pm2', key, false)}
-                />
+                  id={key}
+                  disabled={busyIds.has(proc.id)}
+                  draggingId={dragging?.section === 'pm2' ? dragging.id : null}
+                  overId={dragging?.section === 'pm2' ? overId : null}
+                  onDragStart={(id) => {
+                    setDragging({ section: 'pm2', id })
+                    setOverId(null)
+                  }}
+                  onDragOver={setOverId}
+                  onDrop={(toId) => {
+                    if (dragging?.section === 'pm2') {
+                      reorderSection('pm2', pm2VisibleIds, dragging.id, toId)
+                    }
+                    setDragging(null)
+                    setOverId(null)
+                  }}
+                  onDragEnd={() => {
+                    setDragging(null)
+                    setOverId(null)
+                  }}
+                >
+                  {(dragHandle) => (
+                    <ProcessTile
+                      process={proc}
+                      busy={busyIds.has(proc.id)}
+                      hidden={isHidden}
+                      dragHandle={dragHandle}
+                      onAction={(action) => withBusy(proc.id, () => processAction(proc.id, action))}
+                      onSaveMeta={(data) => withBusy(proc.id, () => updateMeta(proc.uniqueId, data))}
+                      onRename={(name) => withBusy(proc.id, () => renameProcess(proc.id, name))}
+                      onHide={() => setSectionHidden('pm2', key, true)}
+                      onUnhide={() => setSectionHidden('pm2', key, false)}
+                    />
+                  )}
+                </SortableTile>
               )
             })}
           </div>
@@ -357,23 +443,49 @@ export function ManagementPage({ onHostname }: Props) {
             {visibleContainers.map((container) => {
               const isHidden = hiddenStore.docker.includes(container.id)
               return (
-                <DockerTile
+                <SortableTile
                   key={container.fullId || container.id}
-                  container={container}
-                  busy={busyContainers.has(container.id)}
-                  hidden={isHidden}
-                  onAction={(action) =>
-                    withDockerBusy(container.id, () => containerAction(container.id, action))
-                  }
-                  onSaveMeta={(data) =>
-                    withDockerBusy(container.id, () => updateContainerMeta(container.id, data))
-                  }
-                  onRename={(name) =>
-                    withDockerBusy(container.id, () => renameContainer(container.id, name))
-                  }
-                  onHide={() => setSectionHidden('docker', container.id, true)}
-                  onUnhide={() => setSectionHidden('docker', container.id, false)}
-                />
+                  id={container.id}
+                  disabled={busyContainers.has(container.id)}
+                  draggingId={dragging?.section === 'docker' ? dragging.id : null}
+                  overId={dragging?.section === 'docker' ? overId : null}
+                  onDragStart={(id) => {
+                    setDragging({ section: 'docker', id })
+                    setOverId(null)
+                  }}
+                  onDragOver={setOverId}
+                  onDrop={(toId) => {
+                    if (dragging?.section === 'docker') {
+                      reorderSection('docker', dockerVisibleIds, dragging.id, toId)
+                    }
+                    setDragging(null)
+                    setOverId(null)
+                  }}
+                  onDragEnd={() => {
+                    setDragging(null)
+                    setOverId(null)
+                  }}
+                >
+                  {(dragHandle) => (
+                    <DockerTile
+                      container={container}
+                      busy={busyContainers.has(container.id)}
+                      hidden={isHidden}
+                      dragHandle={dragHandle}
+                      onAction={(action) =>
+                        withDockerBusy(container.id, () => containerAction(container.id, action))
+                      }
+                      onSaveMeta={(data) =>
+                        withDockerBusy(container.id, () => updateContainerMeta(container.id, data))
+                      }
+                      onRename={(name) =>
+                        withDockerBusy(container.id, () => renameContainer(container.id, name))
+                      }
+                      onHide={() => setSectionHidden('docker', container.id, true)}
+                      onUnhide={() => setSectionHidden('docker', container.id, false)}
+                    />
+                  )}
+                </SortableTile>
               )
             })}
           </div>
@@ -411,21 +523,47 @@ export function ManagementPage({ onHostname }: Props) {
             {visibleSystemd.map((unit) => {
               const isHidden = hiddenStore.systemd.includes(unit.id)
               return (
-                <SystemdTile
+                <SortableTile
                   key={unit.id}
-                  unit={unit}
-                  busy={busySystemd.has(unit.id)}
-                  hidden={isHidden}
-                  onAction={(action) =>
-                    withSystemdBusy(unit.id, () => systemdAction(unit.id, action))
-                  }
-                  onSaveMeta={(data) =>
-                    withSystemdBusy(unit.id, () => updateSystemdMeta(unit.id, data))
-                  }
-                  onRemove={() => withSystemdBusy(unit.id, () => removeSystemdUnit(unit.id))}
-                  onHide={() => setSectionHidden('systemd', unit.id, true)}
-                  onUnhide={() => setSectionHidden('systemd', unit.id, false)}
-                />
+                  id={unit.id}
+                  disabled={busySystemd.has(unit.id)}
+                  draggingId={dragging?.section === 'systemd' ? dragging.id : null}
+                  overId={dragging?.section === 'systemd' ? overId : null}
+                  onDragStart={(id) => {
+                    setDragging({ section: 'systemd', id })
+                    setOverId(null)
+                  }}
+                  onDragOver={setOverId}
+                  onDrop={(toId) => {
+                    if (dragging?.section === 'systemd') {
+                      reorderSection('systemd', systemdVisibleIds, dragging.id, toId)
+                    }
+                    setDragging(null)
+                    setOverId(null)
+                  }}
+                  onDragEnd={() => {
+                    setDragging(null)
+                    setOverId(null)
+                  }}
+                >
+                  {(dragHandle) => (
+                    <SystemdTile
+                      unit={unit}
+                      busy={busySystemd.has(unit.id)}
+                      hidden={isHidden}
+                      dragHandle={dragHandle}
+                      onAction={(action) =>
+                        withSystemdBusy(unit.id, () => systemdAction(unit.id, action))
+                      }
+                      onSaveMeta={(data) =>
+                        withSystemdBusy(unit.id, () => updateSystemdMeta(unit.id, data))
+                      }
+                      onRemove={() => withSystemdBusy(unit.id, () => removeSystemdUnit(unit.id))}
+                      onHide={() => setSectionHidden('systemd', unit.id, true)}
+                      onUnhide={() => setSectionHidden('systemd', unit.id, false)}
+                    />
+                  )}
+                </SortableTile>
               )
             })}
           </div>

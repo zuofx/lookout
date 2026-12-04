@@ -895,6 +895,73 @@ code {
   animation: fade-up 0.55s ease both;
 }
 
+.sortable-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sortable-tile .tile {
+  flex: 1;
+  height: 100%;
+}
+
+.sortable-tile.is-dragging {
+  opacity: 0.45;
+}
+
+.sortable-tile.drag-over .tile {
+  border-color: var(--accent);
+  box-shadow: var(--tile-hover-shadow);
+}
+
+.tile-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 0.8rem;
+  line-height: 1;
+  letter-spacing: -0.12em;
+  cursor: grab;
+  opacity: 0.55;
+  transition:
+    opacity 0.15s ease,
+    color 0.15s ease,
+    background 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.sortable-tile:hover .tile-drag-handle,
+.sortable-tile:focus-within .tile-drag-handle,
+.sortable-tile.is-dragging .tile-drag-handle {
+  opacity: 1;
+}
+
+.tile-drag-handle:hover:not(:disabled),
+.tile-drag-handle:focus-visible:not(:disabled) {
+  color: var(--ink-soft);
+  background: color-mix(in srgb, var(--ink-faint) 12%, transparent);
+  border-color: var(--stroke);
+}
+
+.tile-drag-handle:active:not(:disabled) {
+  cursor: grabbing;
+}
+
+.tile-drag-handle:disabled {
+  cursor: default;
+  opacity: 0.3;
+}
+
 .tile {
   position: relative;
   display: flex;
@@ -1339,6 +1406,53 @@ code {
 .accent-swatch::-webkit-color-swatch {
   border: none;
   border-radius: 5px;
+}
+
+.suffix-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-bottom: 1rem;
+}
+
+.suffix-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.28rem 0.35rem 0.28rem 0.55rem;
+  border: 1px solid var(--stroke-strong);
+  border-radius: 8px;
+  background: var(--surface-solid);
+  font-size: 0.85rem;
+}
+
+.suffix-chip code {
+  font-family: var(--mono);
+  font-size: 0.82rem;
+}
+
+.suffix-chip-remove {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+  font-size: 1.1rem;
+  line-height: 1;
+  padding: 0 0.2rem;
+}
+
+.suffix-chip-remove:hover:not(:disabled) {
+  color: var(--danger);
+}
+
+.suffix-chip-remove:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.suffix-add-row {
+  margin-bottom: 0.5rem;
 }
 
 .field-check {
