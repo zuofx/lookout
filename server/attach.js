@@ -440,16 +440,6 @@ async function handlePm2AttachSession(ws, pmId, { canWrite }) {
         type: 'info',
         data: 'Cluster mode: live logs are available, but stdin attach is not supported by PM2.\n',
       })
-    } else if (!canWrite) {
-      sendJson(ws, {
-        type: 'info',
-        data: `Attached to ${name} (id ${pmId}) in read-only mode.\n`,
-      })
-    } else {
-      sendJson(ws, {
-        type: 'info',
-        data: `Attached to ${name} (id ${pmId}). Use the input box below to send stdin.\n`,
-      })
     }
 
     bus = await pm2LaunchBus()
@@ -626,21 +616,10 @@ async function handleDockerAttachSession(ws, containerId, { canWrite }) {
 
     // Interactive docker attach only when the user may write; otherwise follow logs.
     if (!writeOk) {
-      const reason = !openStdin
-        ? 'container stdin is closed; start with -i to enable input'
-        : 'read-only permission (Docker attach input not granted)'
-      sendJson(ws, {
-        type: 'info',
-        data: `Attached to ${name} (${shortId}) in log-follow mode (${reason}).\n`,
-      })
       child = spawn('docker', ['logs', '-f', '--tail', '0', containerId], {
         stdio: ['ignore', 'pipe', 'pipe'],
       })
     } else {
-      sendJson(ws, {
-        type: 'info',
-        data: `Attached to ${name} (${shortId}). Use the input box below to send stdin.\n`,
-      })
       if (tty) {
         // Docker requires a real terminal on stdin for TTY-enabled containers.
         term = pty.spawn('docker', ['attach', '--sig-proxy=false', containerId], {
