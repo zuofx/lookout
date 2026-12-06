@@ -2,7 +2,7 @@
 
 **LOOKOUT** is a localhost web UI for managing **PM2** processes, **Docker** containers, and **systemd** services on the host, with a btop-style resource monitor and a host reboot control.
 
-Built with Vite + React + TypeScript (frontend) and Express (API). Designed to bind to `127.0.0.1` and optionally sit behind Cloudflare Tunnel (`cloudflared`).
+Built with Vite + React + TypeScript (frontend) and Express (API). Designed to bind to `127.0.0.1` and optionally sit behind Cloudflare Tunnel (`cloudflared`). A Zero Trust layer is highly recommended if you chose to go this path.
 
 > **Disclaimer:** LOOKOUT is early beta software. Expect bugs and breaking changes. Use at your own risk — especially on production hosts or when exposing it beyond localhost.
 
