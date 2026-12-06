@@ -1,6 +1,6 @@
 # LOOKOUT
 
-**LOOKOUT** is a localhost web UI for managing **PM2** processes, **Docker** containers, and **systemd** services on the host, with a btop-style resource monitor and a host reboot control.
+**LOOKOUT** is a localhost web UI for managing **PM2** processes, **Docker** containers, and **systemd** services on the host, with a btop-style resource monitor, live attach/log views, an optional host terminal, and a host reboot control.
 
 Built with Vite + React + TypeScript (frontend) and Express (API). Designed to bind to `127.0.0.1` and optionally sit behind Cloudflare Tunnel (`cloudflared`). A Zero Trust layer is highly recommended if you chose to go this path.
 
@@ -8,18 +8,25 @@ Built with Vite + React + TypeScript (frontend) and Express (API). Designed to b
 
 ## Features
 
-- **Auth** — first-run setup creates a single admin account; session cookies (`httpOnly`, `SameSite=strict`); optional **Remember me** (30-day vs browser-session cookie)
+- **Auth** — first-run setup creates the admin account; session cookies (`httpOnly`, `SameSite=strict`); optional **Remember me** (30-day vs browser-session cookie); password reveal toggle on login
+- **Multiple users** — the admin can create additional accounts with per-user permissions (view sections, start/stop/restart, edit, add process, delete, reboot, attach, logs, terminal). Only the admin can manage users and Settings
 - **Management** — PM2 start/stop/restart/reload/delete + rename/metadata; Docker start/stop/restart/pause/unpause/remove + rename/metadata; systemd watchlist with start/stop/restart/reload
+- **Add new process** — start a PM2 process (script, cwd, args, interpreter, instances, exec mode)
+- **Add new container** — run a Docker Compose file or directory (`docker compose up -d`) with optional services, profiles, env file, and build
+- **Attach** — PM2 and Docker tiles open a live xterm view with optional stdin (each separately permissioned). Docker TTY containers are attached through a PTY
+- **systemd logs** — read-only live `journalctl -f` view per watched unit
+- **Host terminal** — optional shell tab, off by default; admin enables it in **Settings → Terminal**, and non-admins also need the **Host terminal** permission
 - **Resource monitor** — CPU, memory, swap, network, disk (btop-style), collapsible host details, and **Reboot**
-- **Settings** — SSH connection fields (secrets encrypted at rest), accent color, dark/light theme, admin username/password
-- **UI prefs** — hide/show tiles (localStorage), theme and accent persistence
+- **Settings** — accounts, SSH connection fields (secrets encrypted at rest), systemd unit endings (e.g. `.service`, `.timer`), Terminal toggle, accent color, dark/light theme
+- **UI prefs** — drag to reorder tiles, hide/show tiles, theme and accent persistence (localStorage)
 
 ## Requirements
 
 | Dependency | Required? | Notes |
 |---|---|---|
-| **Node.js 20+** | Yes | Tested with Node 26. `util.styleText` / modern tooling need ≥ 20.12. Prefer nvm and pin that Node in `launch.sh` so PM2 boot does not fall back to system Node 18. |
+| **Node.js 20.12+** | Yes | Tested with Node 26. `util.styleText` / modern tooling need ≥ 20.12. Prefer nvm and pin that Node in `launch.sh` so PM2 boot does not fall back to system Node 18. |
 | **npm** | Yes | Comes with Node |
+| **python3, make, g++** | Yes (Linux) | `node-pty` (attach/terminal) is compiled during `npm install`. e.g. `sudo apt install build-essential python3` |
 | **PM2** | Yes | Global install (`npm i -g pm2`). The GUI talks to the same PM2 daemon the process user can reach. |
 | **Docker CLI** | For Docker tiles | User must be able to run `docker` without sudo (typically membership in the `docker` group). |
 | **systemctl** | For systemd tiles | System units and/or user units. User units need a session bus / `XDG_RUNTIME_DIR`. |
@@ -45,11 +52,15 @@ chmod +x install.sh
 
 1. Verify Node.js 20+ (uses nvm / installs Node 26 if nvm is present and Node is missing/too old)
 2. Install PM2 globally if needed
-3. Run `npm install` and `npm run build`
-4. Write `launch.sh` with this repo path and a pinned Node `PATH` (so PM2 survive reboot)
-5. Offer to add your user to the `docker` group
-6. Offer to install a passwordless sudoers rule for `systemctl reboot`
-7. Start/restart the app under PM2 as `LOOKOUT`, `pm2 save`, and optionally `pm2 startup`
+3. Check for `python3`, `make`, and `g++` (needed to compile `node-pty`)
+4. Create `.env` from `.env.example` if missing (existing `.env` is never changed)
+5. Run `npm install` and `npm run build`
+6. Write `launch.sh` with this repo path and a pinned Node `PATH` (so PM2 survives reboot); `BASE_PATH` comes from `.env`
+7. Offer to add your user to the `docker` group
+8. Offer to install a passwordless sudoers rule for `systemctl reboot`
+9. Start/restart the app under PM2 as `LOOKOUT`, `pm2 save`, and optionally `pm2 startup`
+
+To serve under a tunnel path prefix, set `BASE_PATH` in `.env` and run `npm run build` (see [Cloudflare Tunnel](#cloudflare-tunnel-optional-public-access)).
 
 Flags:
 
@@ -84,12 +95,17 @@ pm2 -v
 
 #### 3. Clone and build the app
 
+Linux needs `python3`, `make`, and `g++` to compile `node-pty`.
+
 ```bash
 git clone git@github.com:zuofx/lookout.git
 cd lookout
+cp .env.example .env   # optional: set BASE_PATH for a tunnel path prefix
 npm install
 npm run build
 ```
+
+If `npm install` skips the `node-pty` build, run `npm rebuild node-pty`.
 
 #### 4. Edit `launch.sh`
 
@@ -100,8 +116,8 @@ npm run build
 cd /ABS/PATH/TO/lookout/
 # PM2 startup PATH often has no nvm — put your Node bin first:
 export PATH="$HOME/.nvm/versions/node/v26.12.1/bin:$PATH"
+# BASE_PATH (public URL prefix) is read from .env in this directory.
 # Bind localhost for cloudflared; cookies auto-secure when X-Forwarded-Proto=https
-# Optional: BASE_PATH=/chariot when the tunnel exposes a path prefix (see Cloudflare Tunnel below)
 HOST=127.0.0.1 NODE_ENV=production node server/index.js
 ```
 
@@ -127,7 +143,7 @@ Open [http://127.0.0.1:3847](http://127.0.0.1:3847).
 
 1. Complete **Setup** (username 3–64 chars `[a-zA-Z0-9._-]`, password 8–128 chars).
 2. Sign in (optionally check **Remember me**).
-3. Use **Management** and **Settings**.
+3. Use **Management** and **Settings** (admin only). Add more users under **Settings → Accounts**.
 
 Sensitive files are created under `server/` on first use (`auth.json`, `sessions.json`, `settings.json`, metadata files) with mode `0600` and are gitignored.
 
@@ -168,14 +184,21 @@ Without this, Docker tiles will fail with permission errors.
 
   If you start PM2 at boot via systemd before a user session exists, user-unit actions may fail until that runtime dir is present.
 
-Units are **opt-in**: use **Add service** on Management to search and watch units (empty watchlist by default). Watches persist in `server/systemd-watched.json`.
+Units are **opt-in**: use **Add existing service** on Management to search and watch units (empty watchlist by default). Watches persist in `server/systemd-watched.json`. The unit types searched (default `.service`) are set in **Settings**. The **Logs** button needs the `viewSystemdLogs` permission.
+
+### Attach, logs, and host terminal
+
+- **PM2 Attach** streams live `log:out`/`log:err` from the PM2 bus; input is sent to stdin for fork-mode processes only (cluster mode is log-only).
+- **Docker Attach** streams recent logs then `docker attach` (via a PTY for TTY containers). Input needs a container started with stdin open (`-i`).
+- **Host terminal** runs a login shell (`$SHELL` or `/bin/bash -l`) as the LOOKOUT user, so it is full shell access. Disabled until enabled in **Settings → Terminal**.
+- Each of these is a separate per-user permission and is off by default for non-admin accounts.
 
 ### Host reboot button
 
 The resource monitor **Reboot** button calls `sudo -n systemctl reboot` (non-interactive). Configure passwordless sudo for that command only:
 
 ```bash
-sudo visudo -f /etc/sudoers.d/pm2-reboot
+sudo visudo -f /etc/sudoers.d/lookout-reboot
 ```
 
 Contents (replace `huy` with your username; confirm `systemctl` path with `command -v systemctl`):
@@ -211,11 +234,10 @@ Give LOOKOUT its own hostname with **no path prefix**:
 | Path | *(leave empty)* |
 | Service | `http://127.0.0.1:3847` |
 
-Build and run with the default site root (no `BASE_PATH`):
+Build and run with the default site root (leave `BASE_PATH` empty in `.env`):
 
 ```bash
 npm run build
-# launch.sh: HOST=127.0.0.1 NODE_ENV=production node server/index.js
 pm2 restart LOOKOUT
 ```
 
@@ -231,16 +253,16 @@ If the tunnel serves LOOKOUT under a **path** on a shared host (e.g. `https://al
 | Path | e.g. `chariot` |
 | Service | `http://127.0.0.1:3847` |
 
-1. Set the same prefix when **building** the frontend and when **running** the server:
-
-```bash
-BASE_PATH=/chariot npm run build
-```
-
-2. Set the same prefix in `launch.sh` (or export it before start):
+1. Set the prefix once in `.env` (read by both the server and the frontend build):
 
 ```bash
 BASE_PATH=/chariot
+```
+
+2. Rebuild:
+
+```bash
+npm run build
 ```
 
 3. Restart:
@@ -251,14 +273,14 @@ pm2 restart LOOKOUT
 
 4. Open `https://all.example.com/chariot/` (trailing slash). Assets, API, React Router, and session cookies all use that prefix.
 
-Rebuild with `BASE_PATH` whenever you change the UI:
+Rebuild after changing the UI or `BASE_PATH`:
 
 ```bash
-BASE_PATH=/chariot npm run build
+npm run build
 pm2 restart LOOKOUT
 ```
 
-Without matching `BASE_PATH` on both build and runtime, the HTML loads but `/assets/...` and `/api/...` hit the wrong origin (often another app on the same hostname) and fail with MIME/CSP errors.
+Real environment variables override `.env`. Without matching `BASE_PATH` on both build and runtime, the HTML loads but `/assets/...` and `/api/...` hit the wrong origin (often another app on the same hostname) and fail with MIME/CSP errors.
 
 ### Persist across reboots
 
@@ -270,14 +292,12 @@ pm2 startup    # follow the printed systemd command (run once)
 
 Or add the same `pm2 start .../lookout/launch.sh -n LOOKOUT` line to your boot script (e.g. `~/chariot.sh`) if you already use one.
 
-After UI changes (no path prefix):
+After UI changes:
 
 ```bash
 npm run build
 pm2 restart LOOKOUT
 ```
-
-If you use a tunnel path prefix, include `BASE_PATH` on the build (see above).
 
 ---
 
@@ -287,7 +307,8 @@ If you use a tunnel path prefix, include `BASE_PATH` on the build (see above).
 |---|---|---|
 | `HOST` | `127.0.0.1` | Bind address (keep localhost when using cloudflared) |
 | `PORT` | `3847` | Listen port |
-| `BASE_PATH` | *(empty)* | Public URL path prefix when behind a path-based tunnel (e.g. `/chariot`). Must be set for **both** `vite build` and the Node server, and must match the Cloudflare Tunnel path. Leave unset for a dedicated hostname or local access at `/`. |
+| `BASE_PATH` | *(empty)* | Public URL path prefix when behind a path-based tunnel (e.g. `/chariot`). Set it in `.env` (see `.env.example`); used by both `vite build` and the Node server, and must match the Cloudflare Tunnel path. Rebuild after changing. Leave empty for a dedicated hostname or local access at `/`. |
+| `LOOKOUT_API_PORT` | `PORT` or `3847` | Dev only: API port the Vite dev server proxies `/api` to |
 | `COOKIE_SECURE` | auto | `1` force Secure cookies, `0` force off; otherwise derived from `req.secure` / proxy |
 
 ---
@@ -299,7 +320,8 @@ npm install
 npm run dev
 ```
 
-- API: `http://127.0.0.1:3847`
+- API: `http://127.0.0.1:3847` (use `PORT=3849 LOOKOUT_API_PORT=3849 npm run dev` to avoid clashing with a running instance)
+- Server changes need a restart (`dev:server` does not watch files)
 - Vite client: `http://127.0.0.1:5173` (proxies `/api` to the API)
 
 ---
@@ -308,10 +330,12 @@ npm run dev
 
 - Binds to localhost by default — do not expose the port directly to the internet
 - Deny-by-default API auth: only `/api/auth/status`, `/setup`, `/login`, and `/logout` are public
+- Per-user permissions enforced server-side on every request, including attach/terminal WebSocket upgrades; the host terminal is disabled by default
+- Attach/terminal sessions are capped (4 per user, 32 global) and stdin is rate-limited
 - Helmet CSP and related headers; no open CORS
 - Passwords hashed with bcryptjs; SSH secrets wrapped with AES-256-GCM using a per-login data key
 - Identifier validation for PM2 / Docker / systemd actions
-- Auth endpoints rate-limited (20 attempts / 15 minutes)
+- Login rate-limited (5 attempts / 15 minutes); setup and account changes 20 / 15 minutes; API 240 requests / minute. Limits key on the socket address, so behind cloudflared all clients share one bucket
 - Sensitive JSON under `server/` written mode `0600` and gitignored
 
 **Note:** Encryption data keys live in process memory. Restarting the server invalidates active sessions (re-login required).
@@ -321,15 +345,21 @@ npm run dev
 ## Project layout
 
 ```
-src/                 React app (Management, Settings, auth)
+src/                 React app (Management, attach/logs/terminal pages, Settings, auth)
 server/
   index.js           Express API + static dist/
-  security.js        Auth, sessions, crypto, cookies
+  env.js             Loads .env, exports BASE_PATH
+  security.js        Auth, users, sessions, permissions, crypto, cookies
+  attach.js          WebSockets: PM2/Docker attach, systemd logs, host terminal
+  pm2conn.js         Shared PM2 daemon connection
   system.js          Host resource stats + reboot
-  docker.js          Docker CLI integration
+  docker.js          Docker CLI + compose integration
   systemd.js         systemctl watchlist + actions
+  cache.js           Short-lived result cache for Docker/systemd lists
   validate.js        Input validation helpers
+.env.example         Config template (BASE_PATH)
 launch.sh            Production start helper (localhost bind)
+install.sh           Automatic installer
 ```
 
 ## Scripts
@@ -337,7 +367,7 @@ launch.sh            Production start helper (localhost bind)
 | Command | Description |
 |---|---|
 | `npm run dev` | API + Vite concurrently |
-| `npm run build` | Typecheck + production frontend build (set `BASE_PATH=/…` when using a tunnel path prefix) |
+| `npm run build` | Typecheck + production frontend build (uses `BASE_PATH` from `.env`) |
 | `npm start` | Serve API + `dist/` |
 | `npm run lint` | oxlint |
 

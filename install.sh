@@ -111,6 +111,28 @@ ensure_pm2() {
   ok "pm2 $(pm2 -v)"
 }
 
+check_build_tools() {
+  log "Checking native build tools (node-pty)"
+  local missing=()
+  command -v python3 >/dev/null 2>&1 || missing+=(python3)
+  command -v make >/dev/null 2>&1 || missing+=(make)
+  command -v g++ >/dev/null 2>&1 || missing+=(g++)
+  if [[ "${#missing[@]}" -gt 0 ]]; then
+    die "Missing: ${missing[*]} — node-pty is compiled on Linux. Install build tools (e.g. sudo apt install build-essential python3), then re-run ./install.sh"
+  fi
+  ok "python3, make, g++ found"
+}
+
+setup_env() {
+  log "Checking .env"
+  if [[ -f "$ROOT/.env" ]]; then
+    ok ".env exists (BASE_PATH left unchanged)"
+  else
+    cp "$ROOT/.env.example" "$ROOT/.env"
+    ok "Created .env from .env.example (set BASE_PATH there for a tunnel path prefix, then rebuild)"
+  fi
+}
+
 npm_build() {
   log "Installing npm dependencies"
   npm install
@@ -128,6 +150,9 @@ write_launch() {
 cd "$ROOT/"
 # Pin Node so PM2 boot (minimal PATH) does not fall back to system Node
 export PATH="$NODE_DIR:\$PATH"
+
+# BASE_PATH (public URL prefix) is read from .env in this directory.
+
 # Bind localhost for cloudflared; cookies auto-secure when X-Forwarded-Proto=https
 HOST=127.0.0.1 NODE_ENV=production node server/index.js
 EOF
@@ -246,6 +271,8 @@ print_summary() {
       pm2 restart LOOKOUT
       npm run build && pm2 restart LOOKOUT
 
+    Tunnel path prefix: set BASE_PATH in .env, then npm run build && pm2 restart LOOKOUT
+
     Optional: point cloudflared at http://${host}:${port}
 EOF
 }
@@ -254,6 +281,8 @@ main() {
   log "LOOKOUT install ($ROOT)"
   ensure_node
   ensure_pm2
+  check_build_tools
+  setup_env
   npm_build
   write_launch
   setup_docker
