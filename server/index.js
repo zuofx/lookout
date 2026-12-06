@@ -2,11 +2,20 @@ import express from 'express'
 import helmet from 'helmet'
 import cookieParser from 'cookie-parser'
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit'
-import pm2 from 'pm2'
+import http from 'http'
 import os from 'os'
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
+import { attachProcessWebSocket } from './attach.js'
+import {
+  acquirePm2,
+  pm2,
+  pm2Action,
+  pm2List,
+  pm2Start,
+  releasePm2,
+} from './pm2conn.js'
 import {
   COOKIE_NAME,
   authSessionPayload,
@@ -42,6 +51,7 @@ import {
 } from './security.js'
 import { getSystemStats, rebootSystem } from './system.js'
 import {
+  composeUp,
   containerAction,
   listContainers,
   renameContainer,
@@ -57,6 +67,13 @@ import {
 } from './systemd.js'
 import {
   assertMetaString,
+  assertOptionalPm2Path,
+  assertPm2Args,
+  assertPm2ExecMode,
+  assertPm2Instances,
+  assertPm2Interpreter,
+  assertPm2Name,
+  assertPm2Path,
   assertPm2Target,
   normalizeUnitSuffixes,
   safeClientError,
@@ -95,6 +112,10 @@ const DEFAULT_SETTINGS = {
   },
   systemd: {
     unitSuffixes: ['.service'],
+  },
+  features: {
+    /** Host Terminal tab — off until an admin enables it in Settings. */
+    terminal: false,
   },
 }
 
@@ -136,13 +157,6 @@ function assertPm2MetaKey(value) {
   return v
 }
 
-function assertPm2Name(value) {
-  const v = String(value || '').trim()
-  if (!v || v.length > 128) throw new Error('Invalid name')
-  if (!/^[a-zA-Z0-9._-]+$/.test(v)) throw new Error('Invalid name')
-  return v
-}
-
 function readSettings() {
   try {
     const raw = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8'))
@@ -163,9 +177,32 @@ function readSettings() {
           raw.systemd?.unitSuffixes ?? DEFAULT_SETTINGS.systemd.unitSuffixes,
         ),
       },
+      features: {
+        ...DEFAULT_SETTINGS.features,
+        ...(raw.features || {}),
+        terminal: Boolean(
+          raw.features && typeof raw.features.terminal === 'boolean'
+            ? raw.features.terminal
+            : DEFAULT_SETTINGS.features.terminal,
+        ),
+      },
     }
   } catch {
     return structuredClone(DEFAULT_SETTINGS)
+  }
+}
+
+function publicFeatures(settings = readSettings()) {
+  const features = settings.features || DEFAULT_SETTINGS.features
+  return {
+    terminal: Boolean(features.terminal),
+  }
+}
+
+function withAuthFeatures(payload) {
+  return {
+    ...payload,
+    features: publicFeatures(),
   }
 }
 
@@ -202,31 +239,8 @@ function publicSettings(settings) {
     systemd: {
       unitSuffixes: normalizeUnitSuffixes(systemd.unitSuffixes),
     },
+    features: publicFeatures(settings),
   }
-}
-
-function connectPm2() {
-  return new Promise((resolve, reject) => {
-    pm2.connect((err) => (err ? reject(err) : resolve()))
-  })
-}
-
-function pm2List() {
-  return new Promise((resolve, reject) => {
-    pm2.list((err, list) => (err ? reject(err) : resolve(list)))
-  })
-}
-
-function pm2Action(fn, id) {
-  return new Promise((resolve, reject) => {
-    fn.call(pm2, id, (err, proc) => (err ? reject(err) : resolve(proc)))
-  })
-}
-
-function pm2Start(opts) {
-  return new Promise((resolve, reject) => {
-    pm2.start(opts, (err, apps) => (err ? reject(err) : resolve(apps)))
-  })
 }
 
 /** Build pm2.start options from a live process dump (not the polluted runtime env blob). */
@@ -367,7 +381,13 @@ app.use(
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
         imgSrc: ["'self'", 'data:'],
-        connectSrc: ["'self'", 'https://cloudflareinsights.com', 'https://static.cloudflareinsights.com'],
+        connectSrc: [
+          "'self'",
+          'https://cloudflareinsights.com',
+          'https://static.cloudflareinsights.com',
+          'ws:',
+          'wss:',
+        ],
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
         formAction: ["'self'"],
@@ -639,13 +659,15 @@ if (fs.existsSync(distPath)) {
 app.get('/api/auth/status', (req, res) => {
   const setupRequired = !isSetupComplete()
   if (setupRequired) {
-    return res.json({
-      setupRequired: true,
-      authenticated: false,
-      username: null,
-      isAdmin: false,
-      permissions: defaultPermissions(),
-    })
+    return res.json(
+      withAuthFeatures({
+        setupRequired: true,
+        authenticated: false,
+        username: null,
+        isAdmin: false,
+        permissions: defaultPermissions(),
+      }),
+    )
   }
   const token = req.cookies?.[COOKIE_NAME]
   const session = getSession(token)
@@ -653,19 +675,23 @@ app.get('/api/auth/status', (req, res) => {
   if (session && !user) {
     destroySession(token)
     clearSessionCookie(res, req)
-    return res.json({
-      setupRequired: false,
-      authenticated: false,
-      username: null,
-      isAdmin: false,
-      permissions: defaultPermissions(),
-    })
+    return res.json(
+      withAuthFeatures({
+        setupRequired: false,
+        authenticated: false,
+        username: null,
+        isAdmin: false,
+        permissions: defaultPermissions(),
+      }),
+    )
   }
-  res.json({
-    setupRequired: false,
-    authenticated: Boolean(user),
-    ...authSessionPayload(user),
-  })
+  res.json(
+    withAuthFeatures({
+      setupRequired: false,
+      authenticated: Boolean(user),
+      ...authSessionPayload(user),
+    }),
+  )
 })
 
 app.post('/api/auth/setup', authLimiter, async (req, res) => {
@@ -705,7 +731,7 @@ app.post('/api/auth/setup', authLimiter, async (req, res) => {
 
   const token = createSession(adminUser, dataKey, { rememberMe: true })
   setSessionCookie(res, token, req, { rememberMe: true })
-  res.json({ ok: true, ...authSessionPayload(adminUser) })
+  res.json(withAuthFeatures({ ok: true, ...authSessionPayload(adminUser) }))
 })
 
 app.post('/api/auth/login', loginLimiter, async (req, res) => {
@@ -751,7 +777,7 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
     setSessionCookie(res, token, req, { rememberMe: persist })
     clearLoginFailures(name)
     addTrustedSource(req)
-    res.json({ ok: true, rememberMe: persist, ...authSessionPayload(account) })
+    res.json(withAuthFeatures({ ok: true, rememberMe: persist, ...authSessionPayload(account) }))
   } catch {
     if (!trusted) recordLoginFailure(name)
     return res.status(401).json({ error: 'Invalid username or password' })
@@ -766,7 +792,7 @@ app.post('/api/auth/logout', (req, res) => {
 })
 
 app.get('/api/auth/me', requireAuth, (req, res) => {
-  res.json(authSessionPayload(req.user))
+  res.json(withAuthFeatures(authSessionPayload(req.user)))
 })
 
 app.put('/api/auth/account', requireAuth, requireAdmin, authLimiter, async (req, res) => {
@@ -845,7 +871,7 @@ app.put('/api/auth/account', requireAuth, requireAdmin, authLimiter, async (req,
     req.user = nextUser
   }
 
-  res.json({ ok: true, ...authSessionPayload(nextUser) })
+  res.json(withAuthFeatures({ ok: true, ...authSessionPayload(nextUser) }))
 })
 
 app.get('/api/users', requireAuth, requireAdmin, (_req, res) => {
@@ -1002,6 +1028,33 @@ app.get('/api/docker', requireAuth, requirePermission('viewDocker'), async (_req
   }
 })
 
+app.post(
+  '/api/docker/compose',
+  requireAuth,
+  requirePermission('viewDocker', 'edit'),
+  async (req, res) => {
+    try {
+      const body = req.body || {}
+      const result = await composeUp({
+        file: body.file,
+        projectName: body.projectName ?? body.project,
+        services: body.services,
+        profiles: body.profiles,
+        envFile: body.envFile,
+        build: Boolean(body.build),
+        displayName: body.displayName,
+        description: body.description,
+      })
+      res.json(result)
+    } catch (err) {
+      const status = /Invalid|required|does not exist|No compose|must be/i.test(err.message)
+        ? 400
+        : 500
+      sendError(res, status, err, 'Failed to start compose project')
+    }
+  },
+)
+
 // Specific /rename must be registered before /:action or "rename" is treated as an action.
 app.post(
   '/api/docker/:id/rename',
@@ -1145,7 +1198,7 @@ app.post(
 
 app.get('/api/processes', requireAuth, requirePermission('viewPm2'), async (_req, res) => {
   try {
-    await connectPm2()
+    await acquirePm2()
     const list = await pm2List()
     const meta = readMeta()
     res.json({
@@ -1156,7 +1209,88 @@ app.get('/api/processes', requireAuth, requirePermission('viewPm2'), async (_req
   } catch (err) {
     sendError(res, 500, err, 'Failed to list processes')
   } finally {
-    pm2.disconnect()
+    releasePm2()
+  }
+})
+
+app.post('/api/processes', requireAuth, requirePermission('viewPm2', 'addProcess'), async (req, res) => {
+  let name
+  let script
+  let cwd
+  let args
+  let interpreter
+  let instances
+  let execMode
+  let displayName
+  let description
+  try {
+    const body = req.body || {}
+    name = assertPm2Name(body.name)
+    script = assertPm2Path(body.script, 'script path')
+    cwd = assertOptionalPm2Path(body.cwd, 'working directory')
+    args = assertPm2Args(body.args)
+    interpreter = assertPm2Interpreter(body.interpreter)
+    instances = assertPm2Instances(body.instances)
+    execMode = assertPm2ExecMode(body.execMode ?? body.exec_mode)
+    if (body.displayName !== undefined) {
+      displayName = assertMetaString(body.displayName, 'displayName', { max: 120 })
+    }
+    if (body.description !== undefined) {
+      description = assertMetaString(body.description, 'description', { max: 500 })
+    }
+  } catch (err) {
+    return sendError(res, 400, err, 'Invalid process')
+  }
+
+  if (!fs.existsSync(script)) {
+    return res.status(400).json({ error: 'Script path does not exist on this host' })
+  }
+  if (cwd && !fs.existsSync(cwd)) {
+    return res.status(400).json({ error: 'Working directory does not exist on this host' })
+  }
+
+  try {
+    await acquirePm2()
+    const startOpts = {
+      name,
+      script,
+      exec_mode: execMode,
+      instances,
+    }
+    if (cwd) startOpts.cwd = cwd
+    if (args) startOpts.args = args
+    if (interpreter) startOpts.interpreter = interpreter
+
+    const apps = await pm2Start(startOpts)
+    const started = Array.isArray(apps) ? apps[0] : apps
+    const list = await pm2List()
+    const proc =
+      list.find((p) => p.pm_id === (started?.pm2_env?.pm_id ?? started?.pm_id)) ||
+      list.find((p) => p.name === name || p.pm2_env?.name === name) ||
+      null
+
+    if (proc && (displayName !== undefined || description !== undefined)) {
+      const env = proc.pm2_env || {}
+      const uniqueId = env.unique_id || String(proc.pm_id)
+      const meta = readMeta()
+      meta[uniqueId] = {
+        ...(meta[uniqueId] || {}),
+        name,
+      }
+      if (displayName !== undefined) meta[uniqueId].displayName = displayName
+      if (description !== undefined) meta[uniqueId].description = description
+      writeMeta(meta)
+    }
+
+    const meta = readMeta()
+    res.json({
+      ok: true,
+      process: proc ? serializeProcess(proc, meta) : null,
+    })
+  } catch (err) {
+    sendError(res, 500, err, 'Failed to start process')
+  } finally {
+    releasePm2()
   }
 })
 
@@ -1176,7 +1310,7 @@ app.post(
   }
 
   try {
-    await connectPm2()
+    await acquirePm2()
     const list = await pm2List()
     const proc = list.find(
       (p) => p.pm_id === target || p.name === target || p.pm2_env?.name === target,
@@ -1241,7 +1375,7 @@ app.post(
   } catch (err) {
     sendError(res, 500, err, 'Rename failed')
   } finally {
-    pm2.disconnect()
+    releasePm2()
   }
 })
 
@@ -1276,7 +1410,7 @@ app.post(
     }
 
     try {
-      await connectPm2()
+      await acquirePm2()
       await pm2Action(allowed[action], target)
       if (action === 'delete') {
         const meta = readMeta()
@@ -1292,7 +1426,7 @@ app.post(
     } catch (err) {
       sendError(res, 500, err, 'Process action failed')
     } finally {
-      pm2.disconnect()
+      releasePm2()
     }
   },
 )
@@ -1335,6 +1469,7 @@ app.put('/api/settings', requireAuth, requireAdmin, (req, res) => {
     const nextSsh = { ...current.ssh }
     const nextAppearance = { ...current.appearance }
     const nextSystemd = { ...current.systemd }
+    const nextFeatures = { ...current.features }
     const dataKey = req.session.dataKey
 
     if (body.ssh && typeof body.ssh === 'object') {
@@ -1397,6 +1532,15 @@ app.put('/api/settings', requireAuth, requireAdmin, (req, res) => {
       }
     }
 
+    if (body.features && typeof body.features === 'object') {
+      if (body.features.terminal !== undefined) {
+        if (typeof body.features.terminal !== 'boolean') {
+          return res.status(400).json({ error: 'features.terminal must be a boolean' })
+        }
+        nextFeatures.terminal = body.features.terminal
+      }
+    }
+
     // Re-encrypt any leftover plaintext secrets when settings are saved
     if (secretPresent(nextSsh.password) && !String(nextSsh.password).startsWith('enc:v1:')) {
       nextSsh.password = encryptSecret(nextSsh.password, dataKey)
@@ -1405,7 +1549,13 @@ app.put('/api/settings', requireAuth, requireAdmin, (req, res) => {
       nextSsh.passphrase = encryptSecret(nextSsh.passphrase, dataKey)
     }
 
-    const next = { ...current, ssh: nextSsh, appearance: nextAppearance, systemd: nextSystemd }
+    const next = {
+      ...current,
+      ssh: nextSsh,
+      appearance: nextAppearance,
+      systemd: nextSystemd,
+      features: nextFeatures,
+    }
     writeSettings(next)
     res.json(publicSettings(next))
   } catch (err) {
@@ -1429,7 +1579,13 @@ app.use((req, res, next) => {
   return res.sendFile(index)
 })
 
-app.listen(PORT, HOST, () => {
+const server = http.createServer(app)
+attachProcessWebSocket(server, {
+  basePath: BASE_PATH,
+  isTerminalEnabled: () => publicFeatures().terminal,
+})
+
+server.listen(PORT, HOST, () => {
   const publicPath = BASE_PATH || '/'
   console.log(`LOOKOUT listening on http://${HOST}:${PORT}${publicPath === '/' ? '' : publicPath}`)
 })

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import type { Pm2Process } from '../types'
 
 interface TileActions {
@@ -6,6 +7,7 @@ interface TileActions {
   stop?: boolean
   restart?: boolean
   edit?: boolean
+  attachPm2?: boolean
   delete?: boolean
 }
 
@@ -42,6 +44,7 @@ export function ProcessTile({
   const canStop = actions.stop !== false
   const canRestart = actions.restart !== false
   const canEdit = actions.edit !== false
+  const canAttach = actions.attachPm2 === true
   const canDelete = actions.delete !== false
   const [editing, setEditing] = useState(false)
   const [displayName, setDisplayName] = useState(process.displayName)
@@ -190,6 +193,18 @@ export function ProcessTile({
           >
             Reload
           </button>
+        )}
+        {canAttach && (
+          <Link
+            to={`/process/${process.id}`}
+            className={`btn${busy ? ' btn-disabled' : ''}`}
+            aria-disabled={busy}
+            onClick={(e) => {
+              if (busy) e.preventDefault()
+            }}
+          >
+            Attach
+          </Link>
         )}
         {canEdit && (
           <button type="button" className="btn" disabled={busy} onClick={openEdit}>

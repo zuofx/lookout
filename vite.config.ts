@@ -15,8 +15,10 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://localhost:3847',
+        // Use LOOKOUT_API_PORT when developing alongside production LOOKOUT on 3847.
+        target: `http://127.0.0.1:${process.env.LOOKOUT_API_PORT || process.env.PORT || 3847}`,
         changeOrigin: true,
+        ws: true,
       },
     },
   },

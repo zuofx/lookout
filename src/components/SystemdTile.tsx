@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import type { SystemdUnit } from '../types'
 
 interface TileActions {
@@ -6,6 +7,7 @@ interface TileActions {
   stop?: boolean
   restart?: boolean
   edit?: boolean
+  viewSystemdLogs?: boolean
   delete?: boolean
 }
 
@@ -38,6 +40,7 @@ export function SystemdTile({
   const canStop = actions.stop !== false
   const canRestart = actions.restart !== false
   const canEdit = actions.edit !== false
+  const canViewLogs = actions.viewSystemdLogs === true
   const canDelete = actions.delete !== false
   const [editing, setEditing] = useState(false)
   const [displayName, setDisplayName] = useState(unit.displayName)
@@ -176,6 +179,18 @@ export function SystemdTile({
           >
             Reload
           </button>
+        )}
+        {canViewLogs && (
+          <Link
+            to={`/systemd/${unit.id}/logs`}
+            className={`btn${busy ? ' btn-disabled' : ''}`}
+            aria-disabled={busy}
+            onClick={(e) => {
+              if (busy) e.preventDefault()
+            }}
+          >
+            Logs
+          </Link>
         )}
         {canEdit && (
           <button type="button" className="btn" disabled={busy} onClick={openEdit}>

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import type { DockerContainer } from '../types'
 
 interface TileActions {
@@ -6,6 +7,7 @@ interface TileActions {
   stop?: boolean
   restart?: boolean
   edit?: boolean
+  attachDocker?: boolean
   delete?: boolean
 }
 
@@ -42,6 +44,7 @@ export function DockerTile({
   const allowStop = actions.stop !== false
   const allowRestart = actions.restart !== false
   const allowEdit = actions.edit !== false
+  const allowAttach = actions.attachDocker === true
   const allowDelete = actions.delete !== false
   const [editing, setEditing] = useState(false)
   const [displayName, setDisplayName] = useState(container.displayName)
@@ -199,6 +202,18 @@ export function DockerTile({
           <button type="button" className="btn" disabled={busy} onClick={() => onAction('pause')}>
             Pause
           </button>
+        )}
+        {allowAttach && (
+          <Link
+            to={`/container/${container.id}`}
+            className={`btn${busy || !isRunning ? ' btn-disabled' : ''}`}
+            aria-disabled={busy || !isRunning}
+            onClick={(e) => {
+              if (busy || !isRunning) e.preventDefault()
+            }}
+          >
+            Attach
+          </Link>
         )}
         {allowEdit && (
           <button type="button" className="btn" disabled={busy} onClick={openEdit}>

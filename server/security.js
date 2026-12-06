@@ -22,13 +22,20 @@ export const PERMISSION_KEYS = [
   'viewPm2',
   'viewDocker',
   'viewSystemd',
+  'viewSystemdLogs',
   'viewResources',
   'start',
   'stop',
   'restart',
   'edit',
+  'addProcess',
+  'attachPm2',
+  'attachPm2Input',
+  'attachDocker',
+  'attachDockerInput',
   'delete',
   'reboot',
+  'terminal',
 ]
 
 export function fullPermissions() {
@@ -40,13 +47,20 @@ export function defaultPermissions() {
     viewPm2: true,
     viewDocker: true,
     viewSystemd: true,
+    viewSystemdLogs: false,
     viewResources: true,
     start: true,
     stop: true,
     restart: true,
     edit: true,
+    addProcess: false,
+    attachPm2: false,
+    attachPm2Input: false,
+    attachDocker: false,
+    attachDockerInput: false,
     delete: false,
     reboot: false,
+    terminal: false,
   }
 }
 
@@ -56,6 +70,11 @@ export function normalizePermissions(raw) {
   const next = { ...base }
   for (const key of PERMISSION_KEYS) {
     if (typeof raw[key] === 'boolean') next[key] = raw[key]
+  }
+  // Legacy single `attach` → read-only attach only (stdin must be granted explicitly).
+  if (typeof raw.attach === 'boolean') {
+    if (typeof raw.attachPm2 !== 'boolean') next.attachPm2 = raw.attach
+    if (typeof raw.attachDocker !== 'boolean') next.attachDocker = raw.attach
   }
   return next
 }

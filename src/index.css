@@ -1248,9 +1248,17 @@ code {
   border-color: var(--ink-soft);
 }
 
-.btn:disabled {
+.btn:disabled,
+a.btn.btn-disabled {
   opacity: 0.45;
   cursor: not-allowed;
+  pointer-events: none;
+}
+
+a.btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
 }
 
 .btn-start {
@@ -1745,6 +1753,18 @@ code {
   animation: pop 0.22s ease both;
 }
 
+.modal.modal-lg {
+  width: min(520px, 100%);
+  max-height: min(90vh, 760px);
+  overflow: auto;
+}
+
+.modal-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+}
+
 .modal h3 {
   margin: 0 0 1rem;
   font-size: 1.1rem;
@@ -1764,7 +1784,8 @@ code {
 }
 
 .modal input,
-.modal textarea {
+.modal textarea,
+.modal select {
   font-family: var(--font);
   font-size: 0.95rem;
   font-weight: 400;
@@ -1779,7 +1800,8 @@ code {
 }
 
 .modal input:focus,
-.modal textarea:focus {
+.modal textarea:focus,
+.modal select:focus {
   outline: 2px solid var(--focus-ring, rgba(255, 120, 0, 0.35));
   border-color: var(--accent);
 }
@@ -1789,6 +1811,25 @@ code {
   justify-content: flex-end;
   gap: 0.5rem;
   margin-top: 0.5rem;
+}
+
+.modal-check {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 0.55rem !important;
+  text-transform: none !important;
+  letter-spacing: normal !important;
+  font-weight: 500 !important;
+  color: var(--ink) !important;
+  margin-bottom: 1rem;
+}
+
+.modal-check input[type='checkbox'] {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--accent);
+  padding: 0;
 }
 
 @keyframes fade-down {
@@ -1822,6 +1863,159 @@ code {
     opacity: 1;
     transform: none;
   }
+}
+
+.attach-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-height: calc(100vh - 5.5rem);
+}
+
+.attach-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.85rem;
+}
+
+.attach-back {
+  display: inline-block;
+  margin-bottom: 0.35rem;
+  color: var(--ink-soft);
+  text-decoration: none;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.attach-back:hover {
+  color: var(--accent);
+}
+
+.attach-title {
+  margin: 0;
+  font-size: 1.45rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.attach-sub {
+  margin: 0.25rem 0 0;
+  color: var(--ink-soft);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+}
+
+.attach-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.attach-conn {
+  font-size: 0.78rem;
+  font-weight: 650;
+  padding: 0.35rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--stroke);
+  background: var(--surface);
+  color: var(--ink-soft);
+}
+
+.attach-conn-connecting {
+  color: var(--warn);
+}
+
+.attach-conn-connected {
+  color: var(--status-online);
+  border-color: color-mix(in srgb, var(--status-online) 35%, var(--stroke));
+}
+
+.attach-conn-error {
+  color: var(--danger);
+}
+
+.attach-conn-disconnected {
+  color: var(--ink-faint);
+}
+
+.attach-terminal-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 22rem;
+  border: 1px solid var(--stroke-strong);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #141414;
+  box-shadow: var(--shadow);
+}
+
+.attach-terminal {
+  flex: 1;
+  min-height: 18rem;
+  height: min(60vh, 36rem);
+  padding: 0.65rem 0.75rem;
+}
+
+.attach-terminal .xterm {
+  height: 100%;
+}
+
+.attach-terminal .xterm-viewport {
+  overflow-y: auto !important;
+}
+
+.attach-input-bar {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.65rem 0.75rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  background: #1a1a1a;
+}
+
+.attach-input {
+  flex: 1;
+  min-width: 0;
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #0f0f0f;
+  color: #e8e8e8;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: 8px;
+}
+
+.attach-input::placeholder {
+  color: #737373;
+}
+
+.attach-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+.attach-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.attach-input-bar .btn {
+  flex-shrink: 0;
+}
+
+.terminal-page .terminal-wrap {
+  flex: 1;
+  min-height: 0;
+}
+
+.terminal-page .terminal-host {
+  height: min(70vh, 42rem);
+  min-height: 22rem;
 }
 
 @keyframes fade {

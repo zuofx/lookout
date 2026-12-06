@@ -1,3 +1,36 @@
+import fs from 'fs'
+
+function assertAbsolutePathShape(v, label) {
+  if (!v.startsWith('/')) throw new Error(`${label} must be an absolute path`)
+  if (v.includes('\0')) throw new Error(`Invalid ${label}`)
+  if (v.split('/').includes('..')) throw new Error(`Invalid ${label}`)
+  if (!/^[a-zA-Z0-9/._+-]+$/.test(v)) throw new Error(`Invalid ${label}`)
+  if (v.length > 512) throw new Error(`${label} is too long`)
+}
+
+/** Absolute path on the host for a PM2 script, cwd, compose file, or env file. Resolves symlinks when the path exists. */
+export function assertPm2Path(value, label = 'path') {
+  const v = String(value || '').trim()
+  if (!v) throw new Error(`${label} is required`)
+  assertAbsolutePathShape(v, label)
+  if (!fs.existsSync(v)) return v
+  let real
+  try {
+    real = fs.realpathSync(v)
+  } catch {
+    throw new Error(`Invalid ${label}`)
+  }
+  assertAbsolutePathShape(real, label)
+  return real
+}
+
+export function assertOptionalPm2Path(value, label = 'path') {
+  if (value === undefined || value === null) return undefined
+  const v = String(value).trim()
+  if (!v) return undefined
+  return assertPm2Path(v, label)
+}
+
 export function assertDockerRef(value, label = 'container') {
   const v = String(value || '').trim()
   if (!v) throw new Error(`${label} is required`)
@@ -17,6 +50,21 @@ export function assertDockerName(value) {
 }
 
 const DEFAULT_UNIT_SUFFIXES = ['.service']
+
+/** Suffixes accepted for already-watched units (add-time config may be narrower). */
+export const WATCHED_UNIT_SUFFIXES = [
+  '.service',
+  '.timer',
+  '.socket',
+  '.path',
+  '.target',
+  '.mount',
+  '.automount',
+  '.swap',
+  '.slice',
+  '.scope',
+  '.device',
+]
 
 /** Normalize user-configured unit endings (e.g. .service, .timer). */
 export function normalizeUnitSuffixes(value) {
@@ -89,6 +137,99 @@ export function assertPm2Target(value) {
   if (v.startsWith('-')) throw new Error('Invalid process id')
   if (!/^[a-zA-Z0-9._-]+$/.test(v) || v.length > 128) throw new Error('Invalid process id')
   return v
+}
+
+export function assertPm2Name(value) {
+  const v = String(value || '').trim()
+  if (!v || v.length > 128) throw new Error('Invalid name')
+  if (!/^[a-zA-Z0-9._-]+$/.test(v)) throw new Error('Invalid name')
+  return v
+}
+
+export function assertPm2Args(value) {
+  if (value === undefined || value === null) return undefined
+  if (Array.isArray(value)) {
+    const args = value.map((a) => String(a))
+    if (args.length > 64) throw new Error('Too many arguments')
+    for (const a of args) {
+      if (a.length > 512) throw new Error('Argument is too long')
+      if (a.includes('\0')) throw new Error('Invalid argument')
+    }
+    return args.length ? args : undefined
+  }
+  if (typeof value !== 'string') throw new Error('Invalid arguments')
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  if (trimmed.length > 2048) throw new Error('Arguments are too long')
+  const args = trimmed.split(/\s+/).filter(Boolean)
+  if (args.length > 64) throw new Error('Too many arguments')
+  return args
+}
+
+export function assertPm2Interpreter(value) {
+  if (value === undefined || value === null) return undefined
+  const v = String(value).trim()
+  if (!v) return undefined
+  if (v.length > 128) throw new Error('interpreter is too long')
+  if (!/^[a-zA-Z0-9/._+-]+$/.test(v)) throw new Error('Invalid interpreter')
+  return v
+}
+
+export function assertPm2Instances(value) {
+  if (value === undefined || value === null || value === '') return 1
+  const n = Number(value)
+  if (!Number.isInteger(n) || n < 1 || n > 64) throw new Error('instances must be 1–64')
+  return n
+}
+
+export function assertPm2ExecMode(value) {
+  if (value === undefined || value === null || value === '') return 'fork'
+  const v = String(value).trim().toLowerCase().replace(/_mode$/, '')
+  if (v !== 'fork' && v !== 'cluster') throw new Error('exec mode must be fork or cluster')
+  return v
+}
+
+export function assertComposeProjectName(value) {
+  if (value === undefined || value === null) return undefined
+  const v = String(value).trim()
+  if (!v) return undefined
+  if (v.length > 64) throw new Error('project name is too long')
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(v)) throw new Error('Invalid project name')
+  return v
+}
+
+export function assertComposeServices(value) {
+  if (value === undefined || value === null) return undefined
+  if (Array.isArray(value)) {
+    const services = value.map((s) => String(s).trim()).filter(Boolean)
+    if (services.length > 32) throw new Error('Too many services')
+    for (const s of services) {
+      if (s.length > 128) throw new Error('Service name is too long')
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(s)) throw new Error(`Invalid service name: ${s}`)
+    }
+    return services.length ? services : undefined
+  }
+  if (typeof value !== 'string') throw new Error('Invalid services')
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  return assertComposeServices(trimmed.split(/\s+/).filter(Boolean))
+}
+
+export function assertComposeProfiles(value) {
+  if (value === undefined || value === null) return undefined
+  if (Array.isArray(value)) {
+    const profiles = value.map((s) => String(s).trim()).filter(Boolean)
+    if (profiles.length > 16) throw new Error('Too many profiles')
+    for (const p of profiles) {
+      if (p.length > 64) throw new Error('Profile name is too long')
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(p)) throw new Error(`Invalid profile: ${p}`)
+    }
+    return profiles.length ? profiles : undefined
+  }
+  if (typeof value !== 'string') throw new Error('Invalid profiles')
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  return assertComposeProfiles(trimmed.split(/\s+/).filter(Boolean))
 }
 
 export function assertMetaString(value, label, { max = 500, allowEmpty = true } = {}) {

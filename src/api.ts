@@ -2,6 +2,7 @@ import type {
   AppSettings,
   DockerListResponse,
   LookoutUser,
+  Pm2Process,
   ProcessListResponse,
   SettingsUpdate,
   SystemdAvailableResponse,
@@ -12,7 +13,32 @@ import type {
   UserPermissions,
 } from './types'
 
-const BASE = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/api`
+const BASE_URL = import.meta.env.BASE_URL.replace(/\/$/, '')
+const BASE = `${BASE_URL}/api`
+
+export function processAttachWsUrl(id: number | string) {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const path = `${BASE_URL}/api/processes/${encodeURIComponent(String(id))}/attach`
+  return `${proto}//${window.location.host}${path}`
+}
+
+export function dockerAttachWsUrl(id: string) {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const path = `${BASE_URL}/api/docker/${encodeURIComponent(id)}/attach`
+  return `${proto}//${window.location.host}${path}`
+}
+
+export function systemdLogsWsUrl(id: string) {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const path = `${BASE_URL}/api/systemd/${encodeURIComponent(id)}/logs`
+  return `${proto}//${window.location.host}${path}`
+}
+
+export function hostTerminalWsUrl() {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const path = `${BASE_URL}/api/terminal`
+  return `${proto}//${window.location.host}${path}`
+}
 
 export class ApiError extends Error {
   status: number
@@ -58,6 +84,7 @@ export type AuthSession = {
   username: string | null
   isAdmin: boolean
   permissions: UserPermissions
+  features?: { terminal: boolean }
 }
 
 export function fetchAuthStatus() {
@@ -139,6 +166,23 @@ export function fetchProcesses() {
   return request<ProcessListResponse>('/processes')
 }
 
+export function createProcess(body: {
+  name: string
+  script: string
+  cwd?: string
+  args?: string | string[]
+  interpreter?: string
+  instances?: number
+  execMode?: 'fork' | 'cluster'
+  displayName?: string
+  description?: string
+}) {
+  return request<{ ok: boolean; process: Pm2Process | null }>('/processes', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
 export function fetchSystemStats() {
   return request<SystemStats>('/system')
 }
@@ -152,6 +196,25 @@ export function rebootHost() {
 
 export function fetchContainers() {
   return request<DockerListResponse>('/docker')
+}
+
+export function composeUp(body: {
+  file: string
+  projectName?: string
+  services?: string | string[]
+  profiles?: string | string[]
+  envFile?: string
+  build?: boolean
+  displayName?: string
+  description?: string
+}) {
+  return request<{ ok: boolean; file: string; project: string | null; output: string }>(
+    '/docker/compose',
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
+  )
 }
 
 export function containerAction(

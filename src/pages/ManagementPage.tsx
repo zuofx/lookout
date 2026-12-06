@@ -19,6 +19,8 @@ import { DockerTile } from '../components/DockerTile'
 import { ProcessTile } from '../components/ProcessTile'
 import { ResourceMonitor } from '../components/ResourceMonitor'
 import { SortableTile } from '../components/SortableTile'
+import { DockerComposeModal } from '../components/DockerComposeModal'
+import { Pm2CreateModal } from '../components/Pm2CreateModal'
 import { SystemdPicker } from '../components/SystemdPicker'
 import { SystemdTile } from '../components/SystemdTile'
 import {
@@ -53,6 +55,9 @@ export function ManagementPage({ onHostname }: Props) {
     stop: permissions.stop,
     restart: permissions.restart,
     edit: permissions.edit,
+    attachPm2: permissions.attachPm2,
+    attachDocker: permissions.attachDocker,
+    viewSystemdLogs: permissions.viewSystemdLogs,
     delete: permissions.delete,
   }
   const [processes, setProcesses] = useState<Pm2Process[]>([])
@@ -68,6 +73,8 @@ export function ManagementPage({ onHostname }: Props) {
   const [busyContainers, setBusyContainers] = useState<Set<string>>(new Set())
   const [busySystemd, setBusySystemd] = useState<Set<string>>(new Set())
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [pm2CreateOpen, setPm2CreateOpen] = useState(false)
+  const [dockerComposeOpen, setDockerComposeOpen] = useState(false)
   const [hiddenStore, setHiddenStore] = useState(readHiddenStore)
   const [orderStore, setOrderStore] = useState(readOrderStore)
   const [dragging, setDragging] = useState<{ section: OrderSection; id: string } | null>(null)
@@ -398,22 +405,40 @@ export function ManagementPage({ onHostname }: Props) {
           <>
         <div className="section-label section-label-row">
           <h2>PM2 processes</h2>
-          {hiddenStore.pm2.length > 0 && (
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setShowHidden((s) => ({ ...s, pm2: !s.pm2 }))}
-            >
-              {showHidden.pm2 ? 'Hide hidden' : `Show hidden (${hiddenStore.pm2.length})`}
-            </button>
-          )}
+          <div className="section-label-actions">
+            {hiddenStore.pm2.length > 0 && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setShowHidden((s) => ({ ...s, pm2: !s.pm2 }))}
+              >
+                {showHidden.pm2 ? 'Hide hidden' : `Show hidden (${hiddenStore.pm2.length})`}
+              </button>
+            )}
+            {permissions.addProcess && (
+              <button type="button" className="btn btn-start" onClick={() => setPm2CreateOpen(true)}>
+                Add new process
+              </button>
+            )}
+          </div>
         </div>
 
         {loading && processes.length === 0 ? (
           <p className="empty">Loading processes…</p>
         ) : processes.length === 0 ? (
           <p className="empty">
-            No PM2 processes found. Start one with <code>pm2 start</code>.
+            No PM2 processes found.
+            {permissions.addProcess ? (
+              <>
+                {' '}
+                Click <strong>Add new process</strong> or run <code>pm2 start</code>.
+              </>
+            ) : (
+              <>
+                {' '}
+                Start one with <code>pm2 start</code>.
+              </>
+            )}
           </p>
         ) : visibleProcesses.length === 0 ? (
           <p className="empty">All PM2 processes are hidden.</p>
@@ -472,21 +497,40 @@ export function ManagementPage({ onHostname }: Props) {
           <>
         <div className="section-label section-label-row">
           <h2>Docker containers</h2>
-          {hiddenStore.docker.length > 0 && (
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setShowHidden((s) => ({ ...s, docker: !s.docker }))}
-            >
-              {showHidden.docker ? 'Hide hidden' : `Show hidden (${hiddenStore.docker.length})`}
-            </button>
-          )}
+          <div className="section-label-actions">
+            {hiddenStore.docker.length > 0 && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setShowHidden((s) => ({ ...s, docker: !s.docker }))}
+              >
+                {showHidden.docker ? 'Hide hidden' : `Show hidden (${hiddenStore.docker.length})`}
+              </button>
+            )}
+            {permissions.edit && (
+              <button
+                type="button"
+                className="btn btn-start"
+                onClick={() => setDockerComposeOpen(true)}
+              >
+                Add new container
+              </button>
+            )}
+          </div>
         </div>
 
         {dockerLoading && containers.length === 0 ? (
           <p className="empty">Loading containers…</p>
         ) : containers.length === 0 ? (
-          <p className="empty">No Docker containers found.</p>
+          <p className="empty">
+            No Docker containers found.
+            {permissions.edit ? (
+              <>
+                {' '}
+                Click <strong>Add new container</strong> to run a compose file.
+              </>
+            ) : null}
+          </p>
         ) : visibleContainers.length === 0 ? (
           <p className="empty">All Docker containers are hidden.</p>
         ) : (
@@ -561,7 +605,7 @@ export function ManagementPage({ onHostname }: Props) {
             )}
             {permissions.edit && (
               <button type="button" className="btn btn-start" onClick={() => setPickerOpen(true)}>
-                Add service
+                Add existing service
               </button>
             )}
           </div>
@@ -575,7 +619,7 @@ export function ManagementPage({ onHostname }: Props) {
             {permissions.edit ? (
               <>
                 {' '}
-                Click <strong>Add service</strong> to search system and user units.
+                Click <strong>Add existing service</strong> to search system and user units.
               </>
             ) : null}
           </p>
@@ -635,6 +679,26 @@ export function ManagementPage({ onHostname }: Props) {
           </>
         )}
       </main>
+
+      {canViewPm2 && permissions.addProcess && (
+        <Pm2CreateModal
+          open={pm2CreateOpen}
+          onClose={() => setPm2CreateOpen(false)}
+          onCreated={() => {
+            void refresh(true)
+          }}
+        />
+      )}
+
+      {canViewDocker && permissions.edit && (
+        <DockerComposeModal
+          open={dockerComposeOpen}
+          onClose={() => setDockerComposeOpen(false)}
+          onCreated={() => {
+            void refreshDocker(true)
+          }}
+        />
+      )}
 
       {canViewSystemd && permissions.edit && (
         <SystemdPicker

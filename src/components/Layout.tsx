@@ -11,10 +11,19 @@ interface Props {
   hostname: string
   username: string | null
   isAdmin?: boolean
+  canTerminal?: boolean
   onLogout: () => Promise<void>
 }
 
-export function Layout({ dark, onDarkChange, hostname, username, isAdmin = false, onLogout }: Props) {
+export function Layout({
+  dark,
+  onDarkChange,
+  hostname,
+  username,
+  isAdmin = false,
+  canTerminal = false,
+  onLogout,
+}: Props) {
   return (
     <div className="app">
       <div className="atmosphere" aria-hidden="true" />
@@ -30,6 +39,14 @@ export function Layout({ dark, onDarkChange, hostname, username, isAdmin = false
           <NavLink to="/" end className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}>
             Management
           </NavLink>
+          {canTerminal && (
+            <NavLink
+              to="/terminal"
+              className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}
+            >
+              Terminal
+            </NavLink>
+          )}
           {isAdmin && (
             <NavLink
               to="/settings"

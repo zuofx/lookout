@@ -11,13 +11,20 @@ export interface UserPermissions {
   viewPm2: boolean
   viewDocker: boolean
   viewSystemd: boolean
+  viewSystemdLogs: boolean
   viewResources: boolean
   start: boolean
   stop: boolean
   restart: boolean
   edit: boolean
+  addProcess: boolean
+  attachPm2: boolean
+  attachPm2Input: boolean
+  attachDocker: boolean
+  attachDockerInput: boolean
   delete: boolean
   reboot: boolean
+  terminal: boolean
 }
 
 export type UserRole = 'admin' | 'user'
@@ -36,39 +43,60 @@ export const DEFAULT_PERMISSIONS: UserPermissions = {
   viewPm2: true,
   viewDocker: true,
   viewSystemd: true,
+  viewSystemdLogs: false,
   viewResources: true,
   start: true,
   stop: true,
   restart: true,
   edit: true,
+  addProcess: false,
+  attachPm2: false,
+  attachPm2Input: false,
+  attachDocker: false,
+  attachDockerInput: false,
   delete: false,
   reboot: false,
+  terminal: false,
 }
 
 export const FULL_PERMISSIONS: UserPermissions = {
   viewPm2: true,
   viewDocker: true,
   viewSystemd: true,
+  viewSystemdLogs: true,
   viewResources: true,
   start: true,
   stop: true,
   restart: true,
   edit: true,
+  addProcess: true,
+  attachPm2: true,
+  attachPm2Input: true,
+  attachDocker: true,
+  attachDockerInput: true,
   delete: true,
   reboot: true,
+  terminal: true,
 }
 
 export const PERMISSION_LABELS: { key: keyof UserPermissions; label: string; group: string }[] = [
   { key: 'viewPm2', label: 'View PM2', group: 'Sections' },
   { key: 'viewDocker', label: 'View Docker', group: 'Sections' },
   { key: 'viewSystemd', label: 'View systemd', group: 'Sections' },
+  { key: 'viewSystemdLogs', label: 'View systemd logs', group: 'Sections' },
   { key: 'viewResources', label: 'View resources', group: 'Sections' },
   { key: 'start', label: 'Start', group: 'Actions' },
   { key: 'stop', label: 'Stop', group: 'Actions' },
   { key: 'restart', label: 'Restart / reload', group: 'Actions' },
-  { key: 'edit', label: 'Edit / rename / add', group: 'Actions' },
+  { key: 'edit', label: 'Edit / rename / add services & containers', group: 'Actions' },
+  { key: 'addProcess', label: 'Add PM2 processes', group: 'Actions' },
+  { key: 'attachPm2', label: 'PM2 attach (read output)', group: 'Actions' },
+  { key: 'attachPm2Input', label: 'PM2 attach (send input)', group: 'Actions' },
+  { key: 'attachDocker', label: 'Docker attach (read output)', group: 'Actions' },
+  { key: 'attachDockerInput', label: 'Docker attach (send input)', group: 'Actions' },
   { key: 'delete', label: 'Delete / remove', group: 'Actions' },
   { key: 'reboot', label: 'Reboot VM', group: 'Host' },
+  { key: 'terminal', label: 'Host terminal (when Terminal tab is enabled)', group: 'Host' },
 ]
 
 export interface Pm2Process {
@@ -122,10 +150,16 @@ export interface SystemdSettings {
   unitSuffixes: string[]
 }
 
+export interface FeatureSettings {
+  /** When true, users with the Host terminal permission see the Terminal tab. */
+  terminal: boolean
+}
+
 export interface AppSettings {
   ssh: SshSettings
   appearance: AppearanceSettings
   systemd: SystemdSettings
+  features: FeatureSettings
 }
 
 export interface SshSettingsUpdate {
@@ -144,6 +178,7 @@ export interface SettingsUpdate {
   ssh?: SshSettingsUpdate
   appearance?: Partial<AppearanceSettings>
   systemd?: Partial<SystemdSettings>
+  features?: Partial<FeatureSettings>
 }
 
 export interface DockerContainer {

@@ -34,7 +34,7 @@ const emptySsh: SshSettings = {
 
 export function SettingsPage() {
   const { dark, onDarkChange } = useOutletContext<LayoutOutletContext>()
-  const { username: authUsername, setSession } = useAuth()
+  const { username: authUsername, setSession, refresh: refreshAuth, features } = useAuth()
   const [ssh, setSsh] = useState<SshSettings>(emptySsh)
   const [password, setPassword] = useState('')
   const [passphrase, setPassphrase] = useState('')
@@ -49,6 +49,11 @@ export function SettingsPage() {
   const [savingAppearance, setSavingAppearance] = useState(false)
   const [appearanceMessage, setAppearanceMessage] = useState<string | null>(null)
   const [appearanceError, setAppearanceError] = useState<string | null>(null)
+
+  const [terminalEnabled, setTerminalEnabled] = useState(false)
+  const [savingFeatures, setSavingFeatures] = useState(false)
+  const [featuresMessage, setFeaturesMessage] = useState<string | null>(null)
+  const [featuresError, setFeaturesError] = useState<string | null>(null)
 
   const [unitSuffixes, setUnitSuffixes] = useState<string[]>(['.service'])
   const [suffixDraft, setSuffixDraft] = useState('')
@@ -97,6 +102,7 @@ export function SettingsPage() {
           const accent = data.appearance?.accentColor || DEFAULT_ACCENT
           setAccentColor(accent)
           applyAccentColor(accent)
+          setTerminalEnabled(Boolean(data.features?.terminal))
           setUnitSuffixes(
             Array.isArray(data.systemd?.unitSuffixes) && data.systemd.unitSuffixes.length
               ? data.systemd.unitSuffixes
@@ -175,6 +181,27 @@ export function SettingsPage() {
       setAppearanceError(err instanceof Error ? err.message : 'Failed to save appearance')
     } finally {
       setSavingAppearance(false)
+    }
+  }
+
+  const onFeaturesSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    setFeaturesError(null)
+    setFeaturesMessage(null)
+    setSavingFeatures(true)
+    try {
+      const saved = await saveSettings({ features: { terminal: terminalEnabled } })
+      setTerminalEnabled(Boolean(saved.features?.terminal))
+      await refreshAuth()
+      setFeaturesMessage(
+        saved.features?.terminal
+          ? 'Terminal tab enabled. Users with Host terminal permission will see it.'
+          : 'Terminal tab disabled.',
+      )
+    } catch (err) {
+      setFeaturesError(err instanceof Error ? err.message : 'Failed to save features')
+    } finally {
+      setSavingFeatures(false)
     }
   }
 
@@ -487,6 +514,54 @@ export function SettingsPage() {
           </div>
         </form>
 
+        {featuresError && (
+          <div className="banner error" role="alert">
+            {featuresError}
+            <button type="button" onClick={() => setFeaturesError(null)} aria-label="Dismiss">
+              ×
+            </button>
+          </div>
+        )}
+        {featuresMessage && (
+          <div className="banner success" role="status">
+            {featuresMessage}
+          </div>
+        )}
+
+        <form className="settings-card" onSubmit={onFeaturesSubmit}>
+          <div className="settings-card-head">
+            <h2>Terminal</h2>
+            <p>
+              Optional host shell tab. Off by default. When enabled, users with the Host terminal
+              permission (admins always have it) see Terminal between Management and Settings.
+            </p>
+          </div>
+
+          <div className="perm-grid">
+            <label className="perm-check">
+              <input
+                type="checkbox"
+                checked={terminalEnabled}
+                onChange={(e) => {
+                  setTerminalEnabled(e.target.checked)
+                  setFeaturesMessage(null)
+                  setFeaturesError(null)
+                }}
+              />
+              <span>
+                Enable Terminal tab
+                {features.terminal === terminalEnabled ? '' : ' (unsaved)'}
+              </span>
+            </label>
+          </div>
+
+          <div className="settings-actions">
+            <button type="submit" className="btn btn-start" disabled={savingFeatures}>
+              {savingFeatures ? 'Saving…' : 'Save Terminal setting'}
+            </button>
+          </div>
+        </form>
+
         {systemdError && (
           <div className="banner error" role="alert">
             {systemdError}
@@ -505,7 +580,7 @@ export function SettingsPage() {
           <div className="settings-card-head">
             <h2>Systemd unit endings</h2>
             <p>
-              Control which unit types appear in Add service (e.g. <code>.service</code>,{' '}
+              Control which unit types appear in Add existing service (e.g. <code>.service</code>,{' '}
               <code>.timer</code>, <code>.socket</code>).
             </p>
           </div>

@@ -9,6 +9,7 @@ import {
   assertSystemdWatchId,
   normalizeUnitSuffixes,
   stripUnitSuffix,
+  WATCHED_UNIT_SUFFIXES,
 } from './validate.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -271,6 +272,11 @@ export function removeWatchedUnit(id) {
   return { ok: true }
 }
 
+export function getWatchedUnit(id) {
+  const watchId = assertSystemdWatchId(id)
+  return readWatched().find((w) => w.id === watchId) || null
+}
+
 export function updateWatchedMeta(id, { displayName, description } = {}) {
   const watchId = assertSystemdWatchId(id)
   const watched = readWatched()
@@ -298,19 +304,7 @@ export async function unitAction(id, action) {
   if (!cmd) throw new Error(`Unknown action: ${action}`)
 
   // Already-watched units may use any previously accepted ending.
-  const unit = assertSystemdUnit(item.unit, [
-    '.service',
-    '.timer',
-    '.socket',
-    '.path',
-    '.target',
-    '.mount',
-    '.automount',
-    '.swap',
-    '.slice',
-    '.scope',
-    '.device',
-  ])
+  const unit = assertSystemdUnit(item.unit, WATCHED_UNIT_SUFFIXES)
   await run([cmd, unit], { user: item.scope === 'user' })
   return { ok: true }
 }

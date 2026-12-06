@@ -2,7 +2,15 @@ import { execFile } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
-import { assertDockerName, assertDockerRef } from './validate.js'
+import {
+  assertComposeProfiles,
+  assertComposeProjectName,
+  assertComposeServices,
+  assertDockerName,
+  assertDockerRef,
+  assertOptionalPm2Path,
+  assertPm2Path,
+} from './validate.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const META_PATH = path.join(__dirname, 'docker-metadata.json')
@@ -19,6 +27,105 @@ function run(args, { timeout = 20000 } = {}) {
       resolve(stdout)
     })
   })
+}
+
+const COMPOSE_FILENAMES = [
+  'compose.yaml',
+  'compose.yml',
+  'docker-compose.yml',
+  'docker-compose.yaml',
+]
+
+function resolveComposeFile(rawPath) {
+  const input = assertPm2Path(rawPath, 'compose file')
+  if (!fs.existsSync(input)) {
+    throw new Error('Compose path does not exist on this host')
+  }
+  const stat = fs.statSync(input)
+  if (stat.isFile()) return input
+  if (!stat.isDirectory()) throw new Error('Compose path must be a file or directory')
+  for (const name of COMPOSE_FILENAMES) {
+    const candidate = path.join(input, name)
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate
+  }
+  throw new Error('No compose.yaml / docker-compose.yml found in that directory')
+}
+
+/** Start containers from a compose file (`docker compose up -d`). */
+export async function composeUp({
+  file,
+  projectName,
+  services,
+  profiles,
+  envFile,
+  build = false,
+  displayName,
+  description,
+} = {}) {
+  const composeFile = resolveComposeFile(file)
+  const project = assertComposeProjectName(projectName)
+  const serviceList = assertComposeServices(services)
+  const profileList = assertComposeProfiles(profiles)
+  const envPath = assertOptionalPm2Path(envFile, 'env file')
+  if (envPath && !fs.existsSync(envPath)) {
+    throw new Error('Env file does not exist on this host')
+  }
+  const label =
+    displayName === undefined || displayName === null
+      ? undefined
+      : String(displayName).trim().slice(0, 120)
+  const desc =
+    description === undefined || description === null
+      ? undefined
+      : String(description).trim().slice(0, 500)
+
+  const args = ['compose', '-f', composeFile]
+  if (project) args.push('-p', project)
+  if (envPath) args.push('--env-file', envPath)
+  if (profileList) {
+    for (const profile of profileList) args.push('--profile', profile)
+  }
+  args.push('up', '-d')
+  if (build) args.push('--build')
+  if (serviceList) args.push(...serviceList)
+
+  // Pulls/builds can take a while.
+  const stdout = await run(args, { timeout: 10 * 60 * 1000 })
+
+  if (label || desc) {
+    try {
+      const psArgs = ['compose', '-f', composeFile]
+      if (project) psArgs.push('-p', project)
+      if (envPath) psArgs.push('--env-file', envPath)
+      psArgs.push('ps', '-a', '--format', '{{.ID}}\t{{.Service}}')
+      if (serviceList) psArgs.push(...serviceList)
+      const psOut = await run(psArgs, { timeout: 30000 })
+      const rows = psOut
+        .trim()
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const idx = line.indexOf('\t')
+          if (idx === -1) return { id: line, service: '' }
+          return { id: line.slice(0, idx), service: line.slice(idx + 1) }
+        })
+      const multi = rows.length > 1
+      for (const row of rows) {
+        const shortId = row.id.slice(0, 12)
+        const metaUpdate = {}
+        if (label) {
+          metaUpdate.displayName = multi && row.service ? `${label} (${row.service})` : label
+        }
+        if (desc) metaUpdate.description = desc
+        updateContainerMeta(shortId, metaUpdate)
+      }
+    } catch {
+      // Compose succeeded; metadata is best-effort.
+    }
+  }
+
+  return { ok: true, file: composeFile, project: project || null, output: String(stdout || '').slice(0, 4000) }
 }
 
 function readMeta() {

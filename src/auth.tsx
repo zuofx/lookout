@@ -10,6 +10,10 @@ import {
 import { fetchAuthStatus, login as apiLogin, logout as apiLogout, setup as apiSetup } from './api'
 import { DEFAULT_PERMISSIONS, type UserPermissions } from './types'
 
+export interface AuthFeatures {
+  terminal: boolean
+}
+
 export interface AuthState {
   loading: boolean
   setupRequired: boolean
@@ -17,17 +21,21 @@ export interface AuthState {
   username: string | null
   isAdmin: boolean
   permissions: UserPermissions
+  features: AuthFeatures
   setUsername: (username: string) => void
   setSession: (session: {
     username: string | null
     isAdmin?: boolean
     permissions?: UserPermissions
+    features?: AuthFeatures
   }) => void
   refresh: () => Promise<void>
   login: (username: string, password: string, rememberMe?: boolean) => Promise<void>
   setup: (username: string, password: string, confirmPassword: string) => Promise<void>
   logout: () => Promise<void>
 }
+
+const DEFAULT_FEATURES: AuthFeatures = { terminal: false }
 
 const AuthContext = createContext<AuthState | null>(null)
 
@@ -38,17 +46,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [username, setUsername] = useState<string | null>(null)
   const [isAdmin, setIsAdmin] = useState(false)
   const [permissions, setPermissions] = useState<UserPermissions>(DEFAULT_PERMISSIONS)
+  const [features, setFeatures] = useState<AuthFeatures>(DEFAULT_FEATURES)
 
   const applySession = useCallback(
     (session: {
       username: string | null
       isAdmin?: boolean
       permissions?: UserPermissions
+      features?: AuthFeatures
       authenticated?: boolean
     }) => {
       setUsername(session.username)
       setIsAdmin(Boolean(session.isAdmin))
       setPermissions(session.permissions || DEFAULT_PERMISSIONS)
+      setFeatures({
+        terminal: Boolean(session.features?.terminal),
+      })
       if (session.authenticated !== undefined) {
         setAuthenticated(session.authenticated)
       } else {
@@ -65,6 +78,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       username: status.username,
       isAdmin: status.isAdmin,
       permissions: status.permissions,
+      features: status.features,
       authenticated: status.authenticated,
     })
   }, [applySession])
@@ -80,6 +94,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setUsername(null)
           setIsAdmin(false)
           setPermissions(DEFAULT_PERMISSIONS)
+          setFeatures(DEFAULT_FEATURES)
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -98,6 +113,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         username: result.username,
         isAdmin: result.isAdmin,
         permissions: result.permissions,
+        features: result.features,
         authenticated: true,
       })
     },
@@ -112,6 +128,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         username: result.username,
         isAdmin: result.isAdmin,
         permissions: result.permissions,
+        features: result.features,
         authenticated: true,
       })
     },
@@ -124,6 +141,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUsername(null)
     setIsAdmin(false)
     setPermissions(DEFAULT_PERMISSIONS)
+    setFeatures(DEFAULT_FEATURES)
   }, [])
 
   const setSession = useCallback(
@@ -131,6 +149,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       username: string | null
       isAdmin?: boolean
       permissions?: UserPermissions
+      features?: AuthFeatures
     }) => {
       applySession({ ...session, authenticated: Boolean(session.username) })
     },
@@ -145,6 +164,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       username,
       isAdmin,
       permissions,
+      features,
       setUsername,
       setSession,
       refresh,
@@ -159,6 +179,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       username,
       isAdmin,
       permissions,
+      features,
       setSession,
       refresh,
       login,

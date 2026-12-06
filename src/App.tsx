@@ -6,7 +6,11 @@ import { Layout } from './components/Layout'
 import { RequireAuth } from './components/RequireAuth'
 import { LoginPage } from './pages/LoginPage'
 import { ManagementPage } from './pages/ManagementPage'
+import { DockerAttachPage } from './pages/DockerAttachPage'
+import { ProcessAttachPage } from './pages/ProcessAttachPage'
 import { SettingsPage } from './pages/SettingsPage'
+import { SystemdLogsPage } from './pages/SystemdLogsPage'
+import { TerminalPage } from './pages/TerminalPage'
 import { SetupPage } from './pages/SetupPage'
 import { applyAccentColor, readStoredAccent } from './theme'
 
@@ -27,7 +31,7 @@ function readDarkPreference() {
 }
 
 function AppRoutes() {
-  const { username, logout, authenticated, isAdmin } = useAuth()
+  const { username, logout, authenticated, isAdmin, permissions, features } = useAuth()
   const [dark, setDark] = useState(readDarkPreference)
   const [hostname, setHostname] = useState('')
 
@@ -73,11 +77,16 @@ function AppRoutes() {
               hostname={hostname}
               username={username}
               isAdmin={isAdmin}
+              canTerminal={Boolean(features.terminal && permissions.terminal)}
               onLogout={logout}
             />
           }
         >
           <Route path="/" element={<ManagementPage onHostname={onHostname} />} />
+          <Route path="/process/:id" element={<ProcessAttachPage />} />
+          <Route path="/container/:id" element={<DockerAttachPage />} />
+          <Route path="/systemd/:id/logs" element={<SystemdLogsPage />} />
+          <Route path="/terminal" element={<TerminalPage />} />
           <Route
             path="/settings"
             element={
