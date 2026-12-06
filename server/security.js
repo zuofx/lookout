@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs'
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
+import { BASE_PATH } from './env.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const AUTH_PATH = path.join(__dirname, 'auth.json')
@@ -408,10 +409,7 @@ export function shouldUseSecureCookies(req) {
 
 /** Cookie path must match the public URL prefix (e.g. /chariot behind a tunnel path). */
 export function cookiePath() {
-  const raw = String(process.env.BASE_PATH || '').trim()
-  if (!raw || raw === '/') return '/'
-  const withSlash = raw.startsWith('/') ? raw : `/${raw}`
-  return withSlash.replace(/\/+$/, '') || '/'
+  return BASE_PATH || '/'
 }
 
 export function setSessionCookie(res, token, req, { rememberMe = false } = {}) {

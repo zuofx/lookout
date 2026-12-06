@@ -12,6 +12,9 @@ dist
 dist-ssr
 *.local
 
+# Local config (see .env.example)
+.env
+
 # Instance-local server state (auth, sessions, settings, tile metadata, watchlists)
 server/*.json
 

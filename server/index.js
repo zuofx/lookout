@@ -1,3 +1,4 @@
+import { BASE_PATH } from './env.js'
 import express from 'express'
 import helmet from 'helmet'
 import cookieParser from 'cookie-parser'
@@ -85,16 +86,6 @@ const SETTINGS_PATH = path.join(__dirname, 'settings.json')
 const TRUSTED_SOURCES_PATH = path.join(__dirname, 'trusted-sources.json')
 const PORT = process.env.PORT || 3847
 const HOST = process.env.HOST || '127.0.0.1'
-
-/** Public URL prefix when behind a path-based tunnel (e.g. /chariot). Empty = site root. */
-function normalizeBasePath(raw) {
-  const value = String(raw || '').trim()
-  if (!value || value === '/') return ''
-  const withSlash = value.startsWith('/') ? value : `/${value}`
-  return withSlash.replace(/\/+$/, '')
-}
-const BASE_PATH = normalizeBasePath(process.env.BASE_PATH)
-
 const DEFAULT_ACCENT = '#ff7800'
 
 const DEFAULT_SETTINGS = {
