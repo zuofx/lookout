@@ -30,6 +30,7 @@ import {
   writeHiddenStore,
   type HiddenSection,
 } from '../hiddenTiles'
+import { reuseUnchanged, usePolling } from '../polling'
 import {
   moveInVisibleOrder,
   normalizeOrder,
@@ -44,22 +45,29 @@ interface Props {
   onHostname: (hostname: string) => void
 }
 
+const pm2Key = (p: Pm2Process) => String(p.uniqueId || p.id)
+const dockerKey = (c: DockerContainer) => c.fullId || c.id
+const systemdKey = (u: SystemdUnit) => u.id
+
 export function ManagementPage({ onHostname }: Props) {
   const { refresh: refreshAuth, permissions } = useAuth()
   const canViewPm2 = permissions.viewPm2
   const canViewDocker = permissions.viewDocker
   const canViewSystemd = permissions.viewSystemd
   const canViewResources = permissions.viewResources
-  const tileActions = {
-    start: permissions.start,
-    stop: permissions.stop,
-    restart: permissions.restart,
-    edit: permissions.edit,
-    attachPm2: permissions.attachPm2,
-    attachDocker: permissions.attachDocker,
-    viewSystemdLogs: permissions.viewSystemdLogs,
-    delete: permissions.delete,
-  }
+  const tileActions = useMemo(
+    () => ({
+      start: permissions.start,
+      stop: permissions.stop,
+      restart: permissions.restart,
+      edit: permissions.edit,
+      attachPm2: permissions.attachPm2,
+      attachDocker: permissions.attachDocker,
+      viewSystemdLogs: permissions.viewSystemdLogs,
+      delete: permissions.delete,
+    }),
+    [permissions],
+  )
   const [processes, setProcesses] = useState<Pm2Process[]>([])
   const [containers, setContainers] = useState<DockerContainer[]>([])
   const [systemdUnits, setSystemdUnits] = useState<SystemdUnit[]>([])
@@ -85,13 +93,13 @@ export function ManagementPage({ onHostname }: Props) {
     systemd: false,
   })
 
-  const setSectionHidden = (section: HiddenSection, id: string, hide: boolean) => {
+  const setSectionHidden = useCallback((section: HiddenSection, id: string, hide: boolean) => {
     setHiddenStore((prev) => {
       const next = hide ? hideTile(section, id, prev) : unhideTile(section, id, prev)
       writeHiddenStore(next)
       return next
     })
-  }
+  }, [])
 
   const reorderSection = (section: OrderSection, visibleIds: string[], fromId: string, toId: string) => {
     setOrderStore((prev) => {
@@ -167,7 +175,7 @@ export function ManagementPage({ onHostname }: Props) {
       try {
         if (!silent) setLoading(true)
         const data = await fetchProcesses()
-        setProcesses(data.processes)
+        setProcesses((prev) => reuseUnchanged(prev, data.processes, pm2Key))
         onHostname(data.hostname)
         setError(null)
       } catch (err) {
@@ -193,7 +201,7 @@ export function ManagementPage({ onHostname }: Props) {
       try {
         if (!silent) setDockerLoading(true)
         const data = await fetchContainers()
-        setContainers(data.containers)
+        setContainers((prev) => reuseUnchanged(prev, data.containers, dockerKey))
         setDockerError(null)
       } catch (err) {
         if (err instanceof ApiError && (err.authRequired || err.setupRequired)) {
@@ -218,7 +226,7 @@ export function ManagementPage({ onHostname }: Props) {
       try {
         if (!silent) setSystemdLoading(true)
         const data = await fetchSystemdUnits()
-        setSystemdUnits(data.units)
+        setSystemdUnits((prev) => reuseUnchanged(prev, data.units, systemdKey))
         setSystemdError(null)
       } catch (err) {
         if (err instanceof ApiError && (err.authRequired || err.setupRequired)) {
@@ -237,64 +245,141 @@ export function ManagementPage({ onHostname }: Props) {
     refresh()
     refreshDocker()
     refreshSystemd()
-    const id = setInterval(() => {
-      refresh(true)
-      refreshDocker(true)
-      refreshSystemd(true)
-    }, 3000)
-    return () => clearInterval(id)
   }, [refresh, refreshDocker, refreshSystemd])
 
-  const withBusy = async (id: number, fn: () => Promise<unknown>) => {
-    setBusyIds((prev) => new Set(prev).add(id))
-    try {
-      await fn()
-      await refresh(true)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Action failed')
-      throw err
-    } finally {
-      setBusyIds((prev) => {
-        const next = new Set(prev)
-        next.delete(id)
-        return next
-      })
-    }
-  }
+  usePolling(() => refresh(true), 3000, false)
+  usePolling(() => refreshDocker(true), 3000, false)
+  usePolling(() => refreshSystemd(true), 3000, false)
 
-  const withDockerBusy = async (id: string, fn: () => Promise<unknown>) => {
-    setBusyContainers((prev) => new Set(prev).add(id))
-    try {
-      await fn()
-      await refreshDocker(true)
-    } catch (err) {
-      setDockerError(err instanceof Error ? err.message : 'Docker action failed')
-      throw err
-    } finally {
-      setBusyContainers((prev) => {
-        const next = new Set(prev)
-        next.delete(id)
-        return next
-      })
-    }
-  }
+  const withBusy = useCallback(
+    async (id: number, fn: () => Promise<unknown>) => {
+      setBusyIds((prev) => new Set(prev).add(id))
+      try {
+        await fn()
+        await refresh(true)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Action failed')
+        throw err
+      } finally {
+        setBusyIds((prev) => {
+          const next = new Set(prev)
+          next.delete(id)
+          return next
+        })
+      }
+    },
+    [refresh],
+  )
 
-  const withSystemdBusy = async (id: string, fn: () => Promise<unknown>) => {
-    setBusySystemd((prev) => new Set(prev).add(id))
-    try {
-      await fn()
-      await refreshSystemd(true)
-    } catch (err) {
-      setSystemdError(err instanceof Error ? err.message : 'systemctl action failed')
-      throw err
-    } finally {
-      setBusySystemd((prev) => {
-        const next = new Set(prev)
-        next.delete(id)
-        return next
-      })
-    }
-  }
+  const withDockerBusy = useCallback(
+    async (id: string, fn: () => Promise<unknown>) => {
+      setBusyContainers((prev) => new Set(prev).add(id))
+      try {
+        await fn()
+        await refreshDocker(true)
+      } catch (err) {
+        setDockerError(err instanceof Error ? err.message : 'Docker action failed')
+        throw err
+      } finally {
+        setBusyContainers((prev) => {
+          const next = new Set(prev)
+          next.delete(id)
+          return next
+        })
+      }
+    },
+    [refreshDocker],
+  )
+
+  const withSystemdBusy = useCallback(
+    async (id: string, fn: () => Promise<unknown>) => {
+      setBusySystemd((prev) => new Set(prev).add(id))
+      try {
+        await fn()
+        await refreshSystemd(true)
+      } catch (err) {
+        setSystemdError(err instanceof Error ? err.message : 'systemctl action failed')
+        throw err
+      } finally {
+        setBusySystemd((prev) => {
+          const next = new Set(prev)
+          next.delete(id)
+          return next
+        })
+      }
+    },
+    [refreshSystemd],
+  )
+
+  const onProcessAction = useCallback(
+    (proc: Pm2Process, action: Parameters<typeof processAction>[1]) =>
+      withBusy(proc.id, () => processAction(proc.id, action)),
+    [withBusy],
+  )
+  const onProcessSaveMeta = useCallback(
+    (proc: Pm2Process, data: { displayName: string; description: string }) =>
+      withBusy(proc.id, () => updateMeta(proc.uniqueId, data)),
+    [withBusy],
+  )
+  const onProcessRename = useCallback(
+    (proc: Pm2Process, name: string) => withBusy(proc.id, () => renameProcess(proc.id, name)),
+    [withBusy],
+  )
+  const onProcessHide = useCallback(
+    (proc: Pm2Process) => setSectionHidden('pm2', pm2Key(proc), true),
+    [setSectionHidden],
+  )
+  const onProcessUnhide = useCallback(
+    (proc: Pm2Process) => setSectionHidden('pm2', pm2Key(proc), false),
+    [setSectionHidden],
+  )
+
+  const onContainerAction = useCallback(
+    (container: DockerContainer, action: Parameters<typeof containerAction>[1]) =>
+      withDockerBusy(container.id, () => containerAction(container.id, action)),
+    [withDockerBusy],
+  )
+  const onContainerSaveMeta = useCallback(
+    (container: DockerContainer, data: { displayName: string; description: string }) =>
+      withDockerBusy(container.id, () => updateContainerMeta(container.id, data)),
+    [withDockerBusy],
+  )
+  const onContainerRename = useCallback(
+    (container: DockerContainer, name: string) =>
+      withDockerBusy(container.id, () => renameContainer(container.id, name)),
+    [withDockerBusy],
+  )
+  const onContainerHide = useCallback(
+    (container: DockerContainer) => setSectionHidden('docker', container.id, true),
+    [setSectionHidden],
+  )
+  const onContainerUnhide = useCallback(
+    (container: DockerContainer) => setSectionHidden('docker', container.id, false),
+    [setSectionHidden],
+  )
+
+  const onSystemdAction = useCallback(
+    (unit: SystemdUnit, action: Parameters<typeof systemdAction>[1]) =>
+      withSystemdBusy(unit.id, () => systemdAction(unit.id, action)),
+    [withSystemdBusy],
+  )
+  const onSystemdSaveMeta = useCallback(
+    (unit: SystemdUnit, data: { displayName: string; description: string }) =>
+      withSystemdBusy(unit.id, () => updateSystemdMeta(unit.id, data)),
+    [withSystemdBusy],
+  )
+  const onSystemdRemove = useCallback(
+    (unit: SystemdUnit) => withSystemdBusy(unit.id, () => removeSystemdUnit(unit.id)),
+    [withSystemdBusy],
+  )
+  const onSystemdHide = useCallback(
+    (unit: SystemdUnit) => setSectionHidden('systemd', unit.id, true),
+    [setSectionHidden],
+  )
+  const onSystemdUnhide = useCallback(
+    (unit: SystemdUnit) => setSectionHidden('systemd', unit.id, false),
+    [setSectionHidden],
+  )
 
   const online = processes.filter((p) => p.status === 'online').length
   const stopped = processes.filter((p) => p.status === 'stopped').length
@@ -478,11 +563,11 @@ export function ManagementPage({ onHostname }: Props) {
                       hidden={isHidden}
                       dragHandle={dragHandle}
                       actions={tileActions}
-                      onAction={(action) => withBusy(proc.id, () => processAction(proc.id, action))}
-                      onSaveMeta={(data) => withBusy(proc.id, () => updateMeta(proc.uniqueId, data))}
-                      onRename={(name) => withBusy(proc.id, () => renameProcess(proc.id, name))}
-                      onHide={() => setSectionHidden('pm2', key, true)}
-                      onUnhide={() => setSectionHidden('pm2', key, false)}
+                      onAction={onProcessAction}
+                      onSaveMeta={onProcessSaveMeta}
+                      onRename={onProcessRename}
+                      onHide={onProcessHide}
+                      onUnhide={onProcessUnhide}
                     />
                   )}
                 </SortableTile>
@@ -568,17 +653,11 @@ export function ManagementPage({ onHostname }: Props) {
                       hidden={isHidden}
                       dragHandle={dragHandle}
                       actions={tileActions}
-                      onAction={(action) =>
-                        withDockerBusy(container.id, () => containerAction(container.id, action))
-                      }
-                      onSaveMeta={(data) =>
-                        withDockerBusy(container.id, () => updateContainerMeta(container.id, data))
-                      }
-                      onRename={(name) =>
-                        withDockerBusy(container.id, () => renameContainer(container.id, name))
-                      }
-                      onHide={() => setSectionHidden('docker', container.id, true)}
-                      onUnhide={() => setSectionHidden('docker', container.id, false)}
+                      onAction={onContainerAction}
+                      onSaveMeta={onContainerSaveMeta}
+                      onRename={onContainerRename}
+                      onHide={onContainerHide}
+                      onUnhide={onContainerUnhide}
                     />
                   )}
                 </SortableTile>
@@ -660,15 +739,11 @@ export function ManagementPage({ onHostname }: Props) {
                       hidden={isHidden}
                       dragHandle={dragHandle}
                       actions={tileActions}
-                      onAction={(action) =>
-                        withSystemdBusy(unit.id, () => systemdAction(unit.id, action))
-                      }
-                      onSaveMeta={(data) =>
-                        withSystemdBusy(unit.id, () => updateSystemdMeta(unit.id, data))
-                      }
-                      onRemove={() => withSystemdBusy(unit.id, () => removeSystemdUnit(unit.id))}
-                      onHide={() => setSectionHidden('systemd', unit.id, true)}
-                      onUnhide={() => setSectionHidden('systemd', unit.id, false)}
+                      onAction={onSystemdAction}
+                      onSaveMeta={onSystemdSaveMeta}
+                      onRemove={onSystemdRemove}
+                      onHide={onSystemdHide}
+                      onUnhide={onSystemdUnhide}
                     />
                   )}
                 </SortableTile>

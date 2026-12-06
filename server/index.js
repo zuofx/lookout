@@ -1,5 +1,6 @@
 import { BASE_PATH } from './env.js'
 import express from 'express'
+import compression from 'compression'
 import helmet from 'helmet'
 import cookieParser from 'cookie-parser'
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit'
@@ -390,6 +391,7 @@ app.use(
     referrerPolicy: { policy: 'no-referrer' },
   }),
 )
+app.use(compression())
 app.use(express.json({ limit: '32kb' }))
 app.use(cookieParser())
 
@@ -565,6 +567,8 @@ function resolveSessionUser(session) {
 }
 
 function requireAuth(req, res, next) {
+  // Already authenticated earlier in this request by the /api middleware.
+  if (req.user) return next()
   if (!isSetupComplete()) {
     return res.status(503).json({ error: 'Setup required', setupRequired: true })
   }
@@ -641,6 +645,9 @@ if (fs.existsSync(distPath)) {
       setHeaders(res, filePath) {
         if (filePath.endsWith('.html')) {
           res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private')
+        } else if (path.relative(distPath, filePath).startsWith(`assets${path.sep}`)) {
+          // Vite content-hashes everything under assets/, so a changed file gets a new URL.
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
         }
       },
     }),

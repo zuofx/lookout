@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { memo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import type { DockerContainer } from '../types'
 
@@ -17,18 +17,24 @@ interface Props {
   hidden?: boolean
   dragHandle?: ReactNode
   actions?: TileActions
-  onAction: (action: 'start' | 'stop' | 'restart' | 'pause' | 'unpause' | 'remove') => void
-  onSaveMeta: (data: { displayName: string; description: string }) => Promise<void>
-  onRename: (name: string) => Promise<void>
-  onHide: () => void
-  onUnhide: () => void
+  onAction: (
+    container: DockerContainer,
+    action: 'start' | 'stop' | 'restart' | 'pause' | 'unpause' | 'remove',
+  ) => void
+  onSaveMeta: (
+    container: DockerContainer,
+    data: { displayName: string; description: string },
+  ) => Promise<void>
+  onRename: (container: DockerContainer, name: string) => Promise<void>
+  onHide: (container: DockerContainer) => void
+  onUnhide: (container: DockerContainer) => void
 }
 
 function statusLabel(status: string) {
   return status.replace(/_/g, ' ')
 }
 
-export function DockerTile({
+export const DockerTile = memo(function DockerTile({
   container,
   busy,
   hidden = false,
@@ -62,9 +68,12 @@ export function DockerTile({
   const save = async () => {
     setSaving(true)
     try {
-      await onSaveMeta({ displayName: displayName.trim(), description: description.trim() })
+      await onSaveMeta(container, {
+        displayName: displayName.trim(),
+        description: description.trim(),
+      })
       if (dockerName.trim() && dockerName.trim() !== container.name) {
-        await onRename(dockerName.trim())
+        await onRename(container, dockerName.trim())
       }
       setEditing(false)
     } catch {
@@ -162,7 +171,7 @@ export function DockerTile({
                 type="button"
                 className="btn btn-start"
                 disabled={busy}
-                onClick={() => onAction('start')}
+                onClick={() => onAction(container, 'start')}
               >
                 Start
               </button>
@@ -173,7 +182,7 @@ export function DockerTile({
                   type="button"
                   className="btn btn-start"
                   disabled={busy}
-                  onClick={() => onAction('unpause')}
+                  onClick={() => onAction(container, 'unpause')}
                 >
                   Unpause
                 </button>
@@ -183,7 +192,7 @@ export function DockerTile({
                   type="button"
                   className="btn btn-stop"
                   disabled={busy}
-                  onClick={() => onAction('stop')}
+                  onClick={() => onAction(container, 'stop')}
                 >
                   Stop
                 </button>
@@ -193,13 +202,13 @@ export function DockerTile({
             type="button"
             className="btn"
             disabled={busy || (!isRunning && !isPaused)}
-            onClick={() => onAction('restart')}
+            onClick={() => onAction(container, 'restart')}
           >
             Restart
           </button>
         )}
         {isRunning && allowRestart && (
-          <button type="button" className="btn" disabled={busy} onClick={() => onAction('pause')}>
+          <button type="button" className="btn" disabled={busy} onClick={() => onAction(container, 'pause')}>
             Pause
           </button>
         )}
@@ -221,11 +230,11 @@ export function DockerTile({
           </button>
         )}
         {hidden ? (
-          <button type="button" className="btn" disabled={busy} onClick={onUnhide}>
+          <button type="button" className="btn" disabled={busy} onClick={() => onUnhide(container)}>
             Unhide
           </button>
         ) : (
-          <button type="button" className="btn" disabled={busy} onClick={onHide}>
+          <button type="button" className="btn" disabled={busy} onClick={() => onHide(container)}>
             Hide
           </button>
         )}
@@ -235,7 +244,7 @@ export function DockerTile({
             className="btn btn-danger"
             disabled={busy}
             onClick={() => {
-              if (confirm(`Remove container "${container.name}"?`)) onAction('remove')
+              if (confirm(`Remove container "${container.name}"?`)) onAction(container, 'remove')
             }}
           >
             Remove
@@ -286,4 +295,4 @@ export function DockerTile({
       )}
     </article>
   )
-}
+})

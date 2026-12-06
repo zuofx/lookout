@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { memo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import type { Pm2Process } from '../types'
 
@@ -17,18 +17,21 @@ interface Props {
   hidden?: boolean
   dragHandle?: ReactNode
   actions?: TileActions
-  onAction: (action: 'start' | 'stop' | 'restart' | 'reload' | 'delete') => void
-  onSaveMeta: (data: { displayName: string; description: string }) => Promise<void>
-  onRename: (name: string) => Promise<void>
-  onHide: () => void
-  onUnhide: () => void
+  onAction: (process: Pm2Process, action: 'start' | 'stop' | 'restart' | 'reload' | 'delete') => void
+  onSaveMeta: (
+    process: Pm2Process,
+    data: { displayName: string; description: string },
+  ) => Promise<void>
+  onRename: (process: Pm2Process, name: string) => Promise<void>
+  onHide: (process: Pm2Process) => void
+  onUnhide: (process: Pm2Process) => void
 }
 
 function statusLabel(status: string) {
   return status.replace(/-/g, ' ')
 }
 
-export function ProcessTile({
+export const ProcessTile = memo(function ProcessTile({
   process,
   busy,
   hidden = false,
@@ -64,9 +67,12 @@ export function ProcessTile({
   const save = async () => {
     setSaving(true)
     try {
-      await onSaveMeta({ displayName: displayName.trim(), description: description.trim() })
+      await onSaveMeta(process, {
+        displayName: displayName.trim(),
+        description: description.trim(),
+      })
       if (!renameLocked && pm2Name.trim() && pm2Name.trim() !== process.name) {
-        await onRename(pm2Name.trim())
+        await onRename(process, pm2Name.trim())
       }
       setEditing(false)
     } catch {
@@ -159,7 +165,7 @@ export function ProcessTile({
                 type="button"
                 className="btn btn-start"
                 disabled={busy}
-                onClick={() => onAction('start')}
+                onClick={() => onAction(process, 'start')}
               >
                 Start
               </button>
@@ -169,7 +175,7 @@ export function ProcessTile({
                 type="button"
                 className="btn btn-stop"
                 disabled={busy}
-                onClick={() => onAction('stop')}
+                onClick={() => onAction(process, 'stop')}
               >
                 Stop
               </button>
@@ -179,7 +185,7 @@ export function ProcessTile({
             type="button"
             className="btn"
             disabled={busy || !isOnline}
-            onClick={() => onAction('restart')}
+            onClick={() => onAction(process, 'restart')}
           >
             Restart
           </button>
@@ -189,7 +195,7 @@ export function ProcessTile({
             type="button"
             className="btn"
             disabled={busy || !isOnline}
-            onClick={() => onAction('reload')}
+            onClick={() => onAction(process, 'reload')}
           >
             Reload
           </button>
@@ -212,11 +218,11 @@ export function ProcessTile({
           </button>
         )}
         {hidden ? (
-          <button type="button" className="btn" disabled={busy} onClick={onUnhide}>
+          <button type="button" className="btn" disabled={busy} onClick={() => onUnhide(process)}>
             Unhide
           </button>
         ) : (
-          <button type="button" className="btn" disabled={busy} onClick={onHide}>
+          <button type="button" className="btn" disabled={busy} onClick={() => onHide(process)}>
             Hide
           </button>
         )}
@@ -226,7 +232,7 @@ export function ProcessTile({
             className="btn btn-danger"
             disabled={busy}
             onClick={() => {
-              if (confirm(`Delete process "${process.name}"?`)) onAction('delete')
+              if (confirm(`Delete process "${process.name}"?`)) onAction(process, 'delete')
             }}
           >
             Delete
@@ -283,4 +289,4 @@ export function ProcessTile({
       )}
     </article>
   )
-}
+})

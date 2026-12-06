@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useState, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { fetchSettings } from './api'
 import { AuthProvider, useAuth } from './auth'
@@ -6,13 +6,24 @@ import { Layout } from './components/Layout'
 import { RequireAuth } from './components/RequireAuth'
 import { LoginPage } from './pages/LoginPage'
 import { ManagementPage } from './pages/ManagementPage'
-import { DockerAttachPage } from './pages/DockerAttachPage'
-import { ProcessAttachPage } from './pages/ProcessAttachPage'
-import { SettingsPage } from './pages/SettingsPage'
-import { SystemdLogsPage } from './pages/SystemdLogsPage'
-import { TerminalPage } from './pages/TerminalPage'
-import { SetupPage } from './pages/SetupPage'
 import { applyAccentColor, readStoredAccent } from './theme'
+
+const DockerAttachPage = lazy(() =>
+  import('./pages/DockerAttachPage').then((m) => ({ default: m.DockerAttachPage })),
+)
+const ProcessAttachPage = lazy(() =>
+  import('./pages/ProcessAttachPage').then((m) => ({ default: m.ProcessAttachPage })),
+)
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
+)
+const SystemdLogsPage = lazy(() =>
+  import('./pages/SystemdLogsPage').then((m) => ({ default: m.SystemdLogsPage })),
+)
+const TerminalPage = lazy(() =>
+  import('./pages/TerminalPage').then((m) => ({ default: m.TerminalPage })),
+)
+const SetupPage = lazy(() => import('./pages/SetupPage').then((m) => ({ default: m.SetupPage })))
 
 function AdminOnly({ children }: { children: ReactNode }) {
   const { isAdmin } = useAuth()
@@ -65,40 +76,42 @@ function AppRoutes() {
   }, [])
 
   return (
-    <Routes>
-      <Route path="/setup" element={<SetupPage />} />
-      <Route path="/login" element={<LoginPage />} />
-      <Route element={<RequireAuth />}>
-        <Route
-          element={
-            <Layout
-              dark={dark}
-              onDarkChange={setDark}
-              hostname={hostname}
-              username={username}
-              isAdmin={isAdmin}
-              canTerminal={Boolean(features.terminal && permissions.terminal)}
-              onLogout={logout}
-            />
-          }
-        >
-          <Route path="/" element={<ManagementPage onHostname={onHostname} />} />
-          <Route path="/process/:id" element={<ProcessAttachPage />} />
-          <Route path="/container/:id" element={<DockerAttachPage />} />
-          <Route path="/systemd/:id/logs" element={<SystemdLogsPage />} />
-          <Route path="/terminal" element={<TerminalPage />} />
+    <Suspense fallback={null}>
+      <Routes>
+        <Route path="/setup" element={<SetupPage />} />
+        <Route path="/login" element={<LoginPage />} />
+        <Route element={<RequireAuth />}>
           <Route
-            path="/settings"
             element={
-              <AdminOnly>
-                <SettingsPage />
-              </AdminOnly>
+              <Layout
+                dark={dark}
+                onDarkChange={setDark}
+                hostname={hostname}
+                username={username}
+                isAdmin={isAdmin}
+                canTerminal={Boolean(features.terminal && permissions.terminal)}
+                onLogout={logout}
+              />
             }
-          />
+          >
+            <Route path="/" element={<ManagementPage onHostname={onHostname} />} />
+            <Route path="/process/:id" element={<ProcessAttachPage />} />
+            <Route path="/container/:id" element={<DockerAttachPage />} />
+            <Route path="/systemd/:id/logs" element={<SystemdLogsPage />} />
+            <Route path="/terminal" element={<TerminalPage />} />
+            <Route
+              path="/settings"
+              element={
+                <AdminOnly>
+                  <SettingsPage />
+                </AdminOnly>
+              }
+            />
+          </Route>
         </Route>
-      </Route>
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </Suspense>
   )
 }
 

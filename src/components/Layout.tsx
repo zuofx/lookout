@@ -1,3 +1,4 @@
+import { Suspense } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 
 export interface LayoutOutletContext {
@@ -63,7 +64,9 @@ export function Layout({
           </button>
         </div>
       </header>
-      <Outlet context={{ dark, onDarkChange } satisfies LayoutOutletContext} />
+      <Suspense fallback={<p className="empty">Loading…</p>}>
+        <Outlet context={{ dark, onDarkChange } satisfies LayoutOutletContext} />
+      </Suspense>
     </div>
   )
 }

@@ -2,6 +2,7 @@ import { execFile } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
+import { createResultCache } from './cache.js'
 import {
   assertComposeProfiles,
   assertComposeProjectName,
@@ -14,6 +15,7 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const META_PATH = path.join(__dirname, 'docker-metadata.json')
+const containerCache = createResultCache(2000)
 
 function run(args, { timeout = 20000 } = {}) {
   return new Promise((resolve, reject) => {
@@ -91,6 +93,7 @@ export async function composeUp({
 
   // Pulls/builds can take a while.
   const stdout = await run(args, { timeout: 10 * 60 * 1000 })
+  containerCache.clear()
 
   if (label || desc) {
     try {
@@ -137,6 +140,7 @@ function readMeta() {
 }
 
 function writeMeta(meta) {
+  containerCache.clear()
   fs.writeFileSync(META_PATH, JSON.stringify(meta, null, 2), { mode: 0o600 })
   try {
     fs.chmodSync(META_PATH, 0o600)
@@ -206,36 +210,84 @@ function mapState(state) {
   return s || 'unknown'
 }
 
-export async function listContainers() {
-  const raw = await run(['ps', '-a', '--no-trunc', '--format', '{{json .}}'])
-  const rows = raw.trim() ? parseJsonLines(raw) : []
+const STATS_INTERVAL_MS = 2000
+const STATS_IDLE_MS = 30000
 
-  let statsById = {}
-  try {
-    const statsRaw = await run(['stats', '--no-stream', '--format', '{{json .}}'])
-    if (statsRaw.trim()) {
-      for (const row of parseJsonLines(statsRaw)) {
-        const id = row.ID || row.Container || ''
-        const short = id.slice(0, 12)
-        const mem = parseMemUsage(row.MemUsage)
-        const entry = {
-          cpu: parsePercent(row.CPUPerc),
-          memoryPct: parsePercent(row.MemPerc),
-          memoryMb: mem.usedMb,
-          memory: mem.used,
-          netIO: row.NetIO || '',
-          blockIO: row.BlockIO || '',
-          pids: Number(row.PIDs) || 0,
-        }
-        if (id) statsById[id] = entry
-        if (short) statsById[short] = entry
-        if (row.Name) statsById[row.Name] = entry
+// `docker stats --no-stream` takes about a second, so it is sampled in the background
+// while the container list is requested; list responses use the latest sample.
+let statsById = null
+let statsPromise = null
+let statsLoopActive = false
+let lastListAt = 0
+
+async function loadStats() {
+  const statsRaw = await run(['stats', '--no-stream', '--format', '{{json .}}'])
+  const byId = {}
+  if (statsRaw.trim()) {
+    for (const row of parseJsonLines(statsRaw)) {
+      const id = row.ID || row.Container || ''
+      const short = id.slice(0, 12)
+      const mem = parseMemUsage(row.MemUsage)
+      const entry = {
+        cpu: parsePercent(row.CPUPerc),
+        memoryPct: parsePercent(row.MemPerc),
+        memoryMb: mem.usedMb,
+        memory: mem.used,
+        netIO: row.NetIO || '',
+        blockIO: row.BlockIO || '',
+        pids: Number(row.PIDs) || 0,
       }
+      if (id) byId[id] = entry
+      if (short) byId[short] = entry
+      if (row.Name) byId[row.Name] = entry
     }
-  } catch {
-    statsById = {}
   }
+  return byId
+}
 
+function sampleStats() {
+  if (!statsPromise) {
+    statsPromise = loadStats()
+      .then((byId) => {
+        statsById = byId
+      })
+      .catch(() => {
+        statsById = {}
+      })
+      .finally(() => {
+        statsPromise = null
+      })
+  }
+  return statsPromise
+}
+
+async function statsLoop() {
+  statsLoopActive = true
+  try {
+    while (Date.now() - lastListAt < STATS_IDLE_MS) {
+      await new Promise((resolve) => setTimeout(resolve, STATS_INTERVAL_MS))
+      await sampleStats()
+    }
+  } finally {
+    statsLoopActive = false
+  }
+}
+
+async function loadRows() {
+  const raw = await run(['ps', '-a', '--no-trunc', '--format', '{{json .}}'])
+  return raw.trim() ? parseJsonLines(raw) : []
+}
+
+export async function listContainers() {
+  lastListAt = Date.now()
+  if (!statsLoopActive) {
+    void statsLoop()
+    await sampleStats()
+  } else if (statsById === null) {
+    await sampleStats()
+  }
+  const statsIndex = statsById || {}
+  const rows = await containerCache.get('rows', loadRows)
   const meta = readMeta()
 
   return rows.map((row) => {
@@ -243,7 +295,7 @@ export async function listContainers() {
     const shortId = id.slice(0, 12)
     const name = row.Names || row.Name || shortId
     const entry = meta[id] || meta[shortId] || meta[name] || {}
-    const stats = statsById[id] || statsById[shortId] || statsById[name] || {}
+    const stats = statsIndex[id] || statsIndex[shortId] || statsIndex[name] || {}
     const state = mapState(row.State)
     const project = labelValue(row.Labels, 'com.docker.compose.project')
     const service = labelValue(row.Labels, 'com.docker.compose.service')
@@ -286,7 +338,11 @@ export async function containerAction(id, action) {
   }
   const args = allowed[action]
   if (!args) throw new Error(`Unknown action: ${action}`)
-  await run([...args, ref])
+  try {
+    await run([...args, ref])
+  } finally {
+    containerCache.clear()
+  }
   if (action === 'remove') {
     const meta = readMeta()
     for (const key of Object.keys(meta)) {
@@ -302,7 +358,11 @@ export async function containerAction(id, action) {
 export async function renameContainer(id, name) {
   const ref = assertDockerRef(id)
   const next = assertDockerName(name)
-  await run(['rename', ref, next])
+  try {
+    await run(['rename', ref, next])
+  } finally {
+    containerCache.clear()
+  }
   const meta = readMeta()
   const prev = meta[ref] || meta[id] || {}
   meta[ref] = {

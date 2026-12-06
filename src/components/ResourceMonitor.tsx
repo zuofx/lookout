@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { fetchSystemStats, rebootHost } from '../api'
+import { usePolling } from '../polling'
 import type { SystemStats } from '../types'
 
 const HISTORY = 48
@@ -134,33 +135,23 @@ export function ResourceMonitor({ canReboot = false, onHostname }: Props) {
     })
   }
 
-  useEffect(() => {
-    let cancelled = false
-    const tick = async () => {
-      try {
-        const data = await fetchSystemStats()
-        if (cancelled) return
-        cpuHist.current = pushHist(cpuHist.current, data.cpu.overall)
-        memHist.current = pushHist(memHist.current, data.memory.usedPct)
-        netHist.current = pushHist(
-          netHist.current,
-          data.network.rxPerSec + data.network.txPerSec,
-        )
-        setStats(data)
-        if (data.hostname) onHostname?.(data.hostname)
-        setError(null)
-        bump((n) => n + 1)
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load system stats')
-      }
+  usePolling(async () => {
+    try {
+      const data = await fetchSystemStats()
+      cpuHist.current = pushHist(cpuHist.current, data.cpu.overall)
+      memHist.current = pushHist(memHist.current, data.memory.usedPct)
+      netHist.current = pushHist(
+        netHist.current,
+        data.network.rxPerSec + data.network.txPerSec,
+      )
+      setStats(data)
+      if (data.hostname) onHostname?.(data.hostname)
+      setError(null)
+      bump((n) => n + 1)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load system stats')
     }
-    tick()
-    const id = setInterval(tick, 1500)
-    return () => {
-      cancelled = true
-      clearInterval(id)
-    }
-  }, [onHostname])
+  }, 1500)
 
   if (error && !stats) {
     return (

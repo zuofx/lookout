@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { memo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import type { SystemdUnit } from '../types'
 
@@ -17,14 +17,17 @@ interface Props {
   hidden?: boolean
   dragHandle?: ReactNode
   actions?: TileActions
-  onAction: (action: 'start' | 'stop' | 'restart' | 'reload') => void
-  onSaveMeta: (data: { displayName: string; description: string }) => Promise<void>
-  onRemove: () => void
-  onHide: () => void
-  onUnhide: () => void
+  onAction: (unit: SystemdUnit, action: 'start' | 'stop' | 'restart' | 'reload') => void
+  onSaveMeta: (
+    unit: SystemdUnit,
+    data: { displayName: string; description: string },
+  ) => Promise<void>
+  onRemove: (unit: SystemdUnit) => void
+  onHide: (unit: SystemdUnit) => void
+  onUnhide: (unit: SystemdUnit) => void
 }
 
-export function SystemdTile({
+export const SystemdTile = memo(function SystemdTile({
   unit,
   busy,
   hidden = false,
@@ -56,7 +59,7 @@ export function SystemdTile({
   const save = async () => {
     setSaving(true)
     try {
-      await onSaveMeta({ displayName: displayName.trim(), description: description.trim() })
+      await onSaveMeta(unit, { displayName: displayName.trim(), description: description.trim() })
       setEditing(false)
     } catch {
       // parent surfaces
@@ -145,7 +148,7 @@ export function SystemdTile({
                 type="button"
                 className="btn btn-stop"
                 disabled={busy}
-                onClick={() => onAction('stop')}
+                onClick={() => onAction(unit, 'stop')}
               >
                 Stop
               </button>
@@ -155,7 +158,7 @@ export function SystemdTile({
                 type="button"
                 className="btn btn-start"
                 disabled={busy}
-                onClick={() => onAction('start')}
+                onClick={() => onAction(unit, 'start')}
               >
                 Start
               </button>
@@ -165,7 +168,7 @@ export function SystemdTile({
             type="button"
             className="btn"
             disabled={busy || (!isRunning && !isFailed)}
-            onClick={() => onAction('restart')}
+            onClick={() => onAction(unit, 'restart')}
           >
             Restart
           </button>
@@ -175,7 +178,7 @@ export function SystemdTile({
             type="button"
             className="btn"
             disabled={busy || !isRunning}
-            onClick={() => onAction('reload')}
+            onClick={() => onAction(unit, 'reload')}
           >
             Reload
           </button>
@@ -198,11 +201,11 @@ export function SystemdTile({
           </button>
         )}
         {hidden ? (
-          <button type="button" className="btn" disabled={busy} onClick={onUnhide}>
+          <button type="button" className="btn" disabled={busy} onClick={() => onUnhide(unit)}>
             Unhide
           </button>
         ) : (
-          <button type="button" className="btn" disabled={busy} onClick={onHide}>
+          <button type="button" className="btn" disabled={busy} onClick={() => onHide(unit)}>
             Hide
           </button>
         )}
@@ -217,7 +220,7 @@ export function SystemdTile({
                   `Remove "${unit.unit}" from the dashboard only?\n\nThe systemd unit itself will not be stopped or deleted.`,
                 )
               ) {
-                onRemove()
+                onRemove(unit)
               }
             }}
           >
@@ -261,4 +264,4 @@ export function SystemdTile({
       )}
     </article>
   )
-}
+})

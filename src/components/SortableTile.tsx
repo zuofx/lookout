@@ -1,4 +1,4 @@
-import { useRef, type DragEvent, type ReactElement, type ReactNode } from 'react'
+import { useMemo, useRef, type DragEvent, type ReactElement, type ReactNode } from 'react'
 
 interface Props {
   id: string
@@ -37,26 +37,30 @@ export function SortableTile({
     onDragStart(id)
   }
 
-  const handle = (
-    <button
-      type="button"
-      className="tile-drag-handle"
-      aria-label="Drag to reorder"
-      title="Drag to reorder"
-      disabled={disabled}
-      onMouseDown={() => {
-        canDragRef.current = !disabled
-      }}
-      onMouseUp={() => {
-        canDragRef.current = false
-      }}
-      onMouseLeave={() => {
-        if (!isDragging) canDragRef.current = false
-      }}
-      onClick={(e) => e.preventDefault()}
-    >
-      <span aria-hidden="true">⋮⋮</span>
-    </button>
+  // Same element across renders so memoized tiles receiving it can skip re-rendering.
+  const handle = useMemo(
+    () => (
+      <button
+        type="button"
+        className="tile-drag-handle"
+        aria-label="Drag to reorder"
+        title="Drag to reorder"
+        disabled={disabled}
+        onMouseDown={() => {
+          canDragRef.current = !disabled
+        }}
+        onMouseUp={() => {
+          canDragRef.current = false
+        }}
+        onMouseLeave={() => {
+          if (!isDragging) canDragRef.current = false
+        }}
+        onClick={(e) => e.preventDefault()}
+      >
+        <span aria-hidden="true">⋮⋮</span>
+      </button>
+    ),
+    [disabled, isDragging],
   )
 
   return (

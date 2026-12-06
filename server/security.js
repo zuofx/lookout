@@ -162,7 +162,22 @@ export function secretPresent(value) {
   return Boolean(value && String(value).length > 0)
 }
 
+const jsonCache = new Map()
+
+/** Parsed JSON reused until the file changes on disk; callers get their own copy. */
+function readJsonCached(filePath) {
+  const stat = fs.statSync(filePath)
+  const hit = jsonCache.get(filePath)
+  if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) {
+    return structuredClone(hit.data)
+  }
+  const data = JSON.parse(fs.readFileSync(filePath, 'utf8'))
+  jsonCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, data })
+  return structuredClone(data)
+}
+
 function writeRestricted(filePath, data) {
+  jsonCache.delete(filePath)
   fs.writeFileSync(filePath, JSON.stringify(data, null, 2), { mode: 0o600 })
   try {
     fs.chmodSync(filePath, 0o600)
@@ -218,7 +233,7 @@ export function migrateAuth(auth) {
 
 export function readAuth() {
   try {
-    const raw = JSON.parse(fs.readFileSync(AUTH_PATH, 'utf8'))
+    const raw = readJsonCached(AUTH_PATH)
     const migrated = migrateAuth(raw)
     if (!migrated) return null
     if (!isV2Auth(raw)) {
@@ -301,7 +316,7 @@ export function authSessionPayload(user) {
 
 function readSessionsFile() {
   try {
-    return JSON.parse(fs.readFileSync(SESSIONS_PATH, 'utf8'))
+    return readJsonCached(SESSIONS_PATH)
   } catch {
     return {}
   }

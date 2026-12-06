@@ -3,6 +3,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { fileURLToPath } from 'url'
+import { createResultCache } from './cache.js'
 import { randomToken } from './security.js'
 import {
   assertSystemdUnit,
@@ -14,6 +15,7 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const WATCH_PATH = path.join(__dirname, 'systemd-watched.json')
+const watchedCache = createResultCache(2000)
 
 function userEnv() {
   const uid = os.userInfo().uid
@@ -57,6 +59,7 @@ function readWatched() {
 }
 
 function writeWatched(list) {
+  watchedCache.clear()
   fs.writeFileSync(WATCH_PATH, JSON.stringify(list, null, 2), { mode: 0o600 })
   try {
     fs.chmodSync(WATCH_PATH, 0o600)
@@ -187,8 +190,12 @@ function formatUptime(timestamp) {
   return `${s}s`
 }
 
-export async function listWatchedUnits(suffixes = ['.service']) {
+export function listWatchedUnits(suffixes = ['.service']) {
   const allowed = normalizeUnitSuffixes(suffixes)
+  return watchedCache.get(allowed.join(','), () => loadWatchedUnits(allowed))
+}
+
+async function loadWatchedUnits(allowed) {
   const watched = readWatched()
   const results = await Promise.all(
     watched.map(async (item) => {
@@ -305,6 +312,10 @@ export async function unitAction(id, action) {
 
   // Already-watched units may use any previously accepted ending.
   const unit = assertSystemdUnit(item.unit, WATCHED_UNIT_SUFFIXES)
-  await run([cmd, unit], { user: item.scope === 'user' })
+  try {
+    await run([cmd, unit], { user: item.scope === 'user' })
+  } finally {
+    watchedCache.clear()
+  }
   return { ok: true }
 }
