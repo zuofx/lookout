@@ -527,12 +527,21 @@ async function handlePm2AttachSession(ws, pmId, { canWrite }) {
 
 async function handleDockerAttachSession(ws, containerId, { canWrite }) {
   let child = null
+  let term = null
   let closed = false
   const allowStdin = createStdinRateLimiter()
 
   const cleanup = () => {
     if (closed) return
     closed = true
+    if (term) {
+      try {
+        term.kill()
+      } catch {
+        // ignore
+      }
+      term = null
+    }
     if (child && !child.killed) {
       try {
         child.kill('SIGTERM')
@@ -565,6 +574,7 @@ async function handleDockerAttachSession(ws, containerId, { canWrite }) {
     const name = (parts[1] || containerId).replace(/^\//, '')
     const status = parts[2] || 'unknown'
     const openStdin = parts[3] === 'true'
+    const tty = parts[4] === 'true'
     const shortId = fullId.slice(0, 12)
     const writeOk = Boolean(canWrite && openStdin)
 
@@ -631,9 +641,20 @@ async function handleDockerAttachSession(ws, containerId, { canWrite }) {
         type: 'info',
         data: `Attached to ${name} (${shortId}). Use the input box below to send stdin.\n`,
       })
-      child = spawn('docker', ['attach', '--sig-proxy=false', containerId], {
-        stdio: ['pipe', 'pipe', 'pipe'],
-      })
+      if (tty) {
+        // Docker requires a real terminal on stdin for TTY-enabled containers.
+        term = pty.spawn('docker', ['attach', '--sig-proxy=false', containerId], {
+          name: 'xterm-256color',
+          cols: 80,
+          rows: 24,
+          cwd: os.homedir() || process.cwd(),
+          env: { ...process.env, TERM: 'xterm-256color' },
+        })
+      } else {
+        child = spawn('docker', ['attach', '--sig-proxy=false', containerId], {
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
+      }
     }
 
     const onChunk = (type) => (buf) => {
@@ -641,16 +662,7 @@ async function handleDockerAttachSession(ws, containerId, { canWrite }) {
       const data = buf.toString('utf8')
       if (data) sendJson(ws, { type, data })
     }
-    child.stdout?.on('data', onChunk('out'))
-    child.stderr?.on('data', onChunk('err'))
-    child.on('error', (err) => {
-      if (closed) return
-      sendJson(ws, {
-        type: 'error',
-        data: err instanceof Error ? err.message : 'Docker attach failed',
-      })
-    })
-    child.on('close', (code, signal) => {
+    const onExit = (code, signal) => {
       if (closed) return
       sendJson(ws, {
         type: 'info',
@@ -662,7 +674,25 @@ async function handleDockerAttachSession(ws, containerId, { canWrite }) {
         // ignore
       }
       cleanup()
-    })
+    }
+    if (term) {
+      term.onData((data) => {
+        if (closed) return
+        if (data) sendJson(ws, { type: 'out', data })
+      })
+      term.onExit(({ exitCode, signal }) => onExit(exitCode, signal))
+    } else if (child) {
+      child.stdout?.on('data', onChunk('out'))
+      child.stderr?.on('data', onChunk('err'))
+      child.on('error', (err) => {
+        if (closed) return
+        sendJson(ws, {
+          type: 'error',
+          data: err instanceof Error ? err.message : 'Docker attach failed',
+        })
+      })
+      child.on('close', onExit)
+    }
 
     ws.on('message', (raw) => {
       if (closed) return
@@ -689,6 +719,17 @@ async function handleDockerAttachSession(ws, containerId, { canWrite }) {
         const line = typeof msg.data === 'string' ? msg.data : ''
         if (line.length > 16 * 1024) {
           sendJson(ws, { type: 'error', data: 'Input too long' })
+          return
+        }
+        if (term) {
+          try {
+            term.write(`${line}\r`)
+          } catch (err) {
+            sendJson(ws, {
+              type: 'error',
+              data: err instanceof Error ? err.message : 'Failed to send stdin',
+            })
+          }
           return
         }
         if (!child?.stdin || child.stdin.destroyed) {
